@@ -264,6 +264,12 @@ test("lease and sync parsing enforce the contract shape", () => {
   guided.run.input.instructions = { x: 1 };
   assert.throws(() => parseLease(guided), ControlPlaneError);
   assert.equal(parseLease(claude).credentials.model_service.wire_api, "anthropic-messages");
+  // A Run placed on its owner's own runner carries no model service: that CLI uses its own account.
+  const ownModel = structuredClone(raw);
+  delete ownModel.credentials.model_service;
+  assert.equal(parseLease(ownModel).credentials.model_service, undefined);
+  ownModel.credentials.model_service = null;
+  assert.equal(parseLease(ownModel).credentials.model_service, undefined);
   // run.web_access: absent = off; open; allowlist (deduplicated); empty allowlist = off.
   assert.deepEqual(lease.run.web_access, { mode: "off", domains: [] });
   const web = (value, mutate = r => (r.run.web_access = value)) => {

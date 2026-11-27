@@ -96,6 +96,9 @@ export interface SandboxCapabilities {
   readonly isolation: "container" | "local";
   /** Whether an idle session (same conversation and member) is reused by the next Run. */
   readonly sessionReuse: boolean;
+  /** The CLI runs with its own configured model account instead of the model gateway: such a
+   * sandbox takes exactly the leases without a model service, and no other sandbox takes those. */
+  readonly ownModel?: boolean;
   /** `stdio`: the CLI's standard streams (implemented). `http-port`: reserved for an in-sandbox
    * service reached through the provider, never through a network listener. */
   readonly channels: readonly ("stdio" | "http-port")[];

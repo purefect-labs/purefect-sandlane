@@ -38,11 +38,13 @@ import {
   ApiDocs,
   apiDocsDirectory,
   installPurefectTools,
+  PUREFECT_NATIVE_TOOL_SERVER,
   PUREFECT_TOOL_NAMES,
   PUREFECT_TOOL_SERVER
 } from "../plugins/purefect/purefect-catalog.js";
 import { BrokerClient } from "../sandbox/docker/client.js";
 import { createManagedRuntime } from "../runtime/managed.js";
+import { createNativeRuntime, type NativeRuntimeOptions } from "../runtime/native.js";
 import type { ContextProvider } from "../spi/context.js";
 import type { ReasoningEffort } from "../spi/control-plane.js";
 import type { StatusObserver } from "../spi/status.js";
@@ -104,6 +106,42 @@ function listener(env: Env, prefix: string) {
   return { bind, port: Number(port) };
 }
 
+/** Native mode (SANDLANE_SANDBOX=native): the owner's CLIs on this host. Workdir and CLIs are
+ * the owner's choice; the default switched-off servers are those of purefect-client. */
+function nativeSettings(env: Env) {
+  const workdir = required(env, "SANDLANE_NATIVE_WORKDIR");
+  if (!isAbsolute(workdir)) throw new Error("SANDLANE_NATIVE_WORKDIR must be absolute");
+  const harnesses: Partial<Record<"codex" | "claude-code", { command: string }>> = {};
+  for (const [id, key] of [
+    ["codex", "SANDLANE_NATIVE_CODEX"],
+    ["claude-code", "SANDLANE_NATIVE_CLAUDE_CODE"]
+  ] as const) {
+    const command = env[key];
+    if (command === undefined) continue;
+    if (!isAbsolute(command)) throw new Error(`${key} must be an absolute path`);
+    harnesses[id] = { command };
+  }
+  if (!Object.keys(harnesses).length)
+    throw new Error("Native mode needs SANDLANE_NATIVE_CODEX or SANDLANE_NATIVE_CLAUDE_CODE");
+  const codexSandbox = env.SANDLANE_NATIVE_CODEX_SANDBOX ?? "workspace-write";
+  if (!["read-only", "workspace-write", "danger-full-access"].includes(codexSandbox))
+    throw new Error("Invalid SANDLANE_NATIVE_CODEX_SANDBOX");
+  return {
+    workdir,
+    harnesses,
+    disabledMcpServers: list(
+      env,
+      "SANDLANE_NATIVE_DISABLED_MCP",
+      ["purefect", "purefect-client"],
+      /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
+    ),
+    codexSandbox: codexSandbox as "read-only" | "workspace-write" | "danger-full-access",
+    // The control plane's settings and credentials (and the user's own token variables) never
+    // reach the CLI.
+    strippedEnvPrefixes: ["PUREFECT_"]
+  };
+}
+
 /** Version of the installed package (package.json beside dist/), for the status panel. */
 async function packageVersion(): Promise<string> {
   try {
@@ -160,9 +198,17 @@ async function main(): Promise<void> {
       })
     : undefined;
   const observe: StatusObserver = recorder ? event => recorder.observe(event) : () => {};
+  // SANDLANE_SANDBOX: "broker" (default; Docker sandboxes through the node's Broker) or "native"
+  // (the owner's own CLIs on this host with their own model accounts; set by local-runner).
+  const sandboxMode = env.SANDLANE_SANDBOX ?? "broker";
+  if (!["broker", "native"].includes(sandboxMode)) throw new Error("Invalid SANDLANE_SANDBOX");
+  const nativeMode = sandboxMode === "native";
+  const native = nativeMode ? nativeSettings(env) : undefined;
   const engineOrigin = required(env, "PUREFECT_ENGINE_ORIGIN");
   const serviceSecret = await readSecret(env, "PUREFECT_SERVICE_SECRET");
-  const brokerToken = await readSecret(env, "SANDLANE_BROKER_SERVICE_TOKEN");
+  const brokerToken = nativeMode
+    ? undefined
+    : await readSecret(env, "SANDLANE_BROKER_SERVICE_TOKEN");
   if (serviceSecret === brokerToken) throw new Error("Distinct service credentials required");
   const control = new PapiControlPlane({
     origin: engineOrigin,
@@ -172,11 +218,15 @@ async function main(): Promise<void> {
     secret: serviceSecret
   });
 
-  const nodeId = required(env, "SANDLANE_BROKER_NODE_ID");
-  const broker = new BrokerClient(required(env, "SANDLANE_BROKER_SOCKET"), brokerToken);
-  const status = await broker.status();
-  if (status.nodeId !== nodeId || status.ready !== true || status.managedLaunch !== true)
-    throw new Error("Broker must be ready with managed gateways");
+  const nodeId = nativeMode ? runtimeId : required(env, "SANDLANE_BROKER_NODE_ID");
+  const broker = brokerToken
+    ? new BrokerClient(required(env, "SANDLANE_BROKER_SOCKET"), brokerToken)
+    : undefined;
+  if (broker) {
+    const status = await broker.status();
+    if (status.nodeId !== nodeId || status.ready !== true || status.managedLaunch !== true)
+      throw new Error("Broker must be ready with managed gateways");
+  }
 
   // Every tool is enabled by default: the platform authorizes each call with the Run owner's
   // short-lived token, so the user's own permissions apply. SANDLANE_ENABLED_TOOLS narrows the
@@ -205,7 +255,11 @@ async function main(): Promise<void> {
   // The CLI registers the tool gateway under the ToolProvider's server ID; each CLI names the
   // tools its own way (Codex mcp__purefect.<tool>, Claude Code mcp__purefect__<tool>), the page
   // tool included. SANDLANE_MODEL_FUNCTION_INVENTORY overrides per Harness ID.
-  const toolServer = PUREFECT_TOOL_SERVER;
+  // Native Runs use their own server name: the owner's CLI may already have a personal server
+  // named like the managed one, and those are switched off for the Run.
+  const toolServer = nativeMode ? PUREFECT_NATIVE_TOOL_SERVER : PUREFECT_TOOL_SERVER;
+  if (native?.disabledMcpServers.includes(toolServer))
+    throw new Error("SANDLANE_NATIVE_DISABLED_MCP must not name the Run's tool server");
   const rawFunctions = env.SANDLANE_MODEL_FUNCTION_INVENTORY;
   if (rawFunctions !== undefined && rawFunctions.length > 16_000)
     throw new Error("Invalid SANDLANE_MODEL_FUNCTION_INVENTORY");
@@ -273,14 +327,20 @@ async function main(): Promise<void> {
     throw new Error("Invalid SANDLANE_MODEL_MESSAGES_AUTH");
 
   // Model gateway: Responses and Messages over TLS, upstream from the lease's model service.
-  const modelListener = listener(env, "SANDLANE_MODEL_GATEWAY");
-  const [modelKey, modelCert] = await Promise.all([
-    pem(required(env, "SANDLANE_MODEL_GATEWAY_TLS_KEY_FILE")),
-    pem(required(env, "SANDLANE_MODEL_GATEWAY_TLS_CERT_FILE"))
-  ]);
+  // (None in native mode: the owner's CLIs use their own model accounts.)
+  const modelListener = nativeMode ? undefined : listener(env, "SANDLANE_MODEL_GATEWAY");
+  const [modelKey, modelCert] = nativeMode
+    ? []
+    : await Promise.all([
+        pem(required(env, "SANDLANE_MODEL_GATEWAY_TLS_KEY_FILE")),
+        pem(required(env, "SANDLANE_MODEL_GATEWAY_TLS_CERT_FILE"))
+      ]);
   // MCP tool gateway (Purefect tools and the page tool): platform calls use the Run owner's
   // current agent token; the page tool is relayed through the Run's lane.
+  // Native mode: plain HTTP on the loopback interface only, for CLIs on this host.
   const toolListener = listener(env, "SANDLANE_TOOL_MCP");
+  if (nativeMode && toolListener.bind !== "127.0.0.1")
+    throw new Error("SANDLANE_TOOL_MCP_BIND must be 127.0.0.1 in native mode");
   const module = required(env, "PUREFECT_CLIENT_MODULE");
   if (!isAbsolute(module)) throw new Error("PUREFECT_CLIENT_MODULE must be absolute");
   const ManagedClient = createRequire(import.meta.url)(module) as new (
@@ -305,10 +365,12 @@ async function main(): Promise<void> {
     },
     settings => new ManagedClient(settings)
   );
-  const [toolKey, toolCert] = await Promise.all([
-    pem(required(env, "SANDLANE_TOOL_MCP_TLS_KEY_FILE")),
-    pem(required(env, "SANDLANE_TOOL_MCP_TLS_CERT_FILE"))
-  ]);
+  const [toolKey, toolCert] = nativeMode
+    ? []
+    : await Promise.all([
+        pem(required(env, "SANDLANE_TOOL_MCP_TLS_KEY_FILE")),
+        pem(required(env, "SANDLANE_TOOL_MCP_TLS_CERT_FILE"))
+      ]);
   const reasoningEffort = env.SANDLANE_REASONING_EFFORT;
   if (reasoningEffort !== undefined && !["low", "medium", "high"].includes(reasoningEffort))
     throw new Error("Invalid SANDLANE_REASONING_EFFORT");
@@ -366,9 +428,9 @@ async function main(): Promise<void> {
           startedAt,
           runtimeId,
           nodeId,
-          harnesses: Object.keys(harnesses)
+          harnesses: native ? Object.keys(native.harnesses) : Object.keys(harnesses)
         },
-        signal => broker.status(signal)
+        broker ? signal => broker.status(signal) : undefined
       );
       statusEndpoint = {
         server: createStatusServer(panel, statusConfig),
@@ -381,10 +443,8 @@ async function main(): Promise<void> {
         auth: statusConfig.token ? "token" : "none"
       });
     }
-    const runtime = await createManagedRuntime({
-      nativeSessions: env.SANDLANE_NATIVE_SESSIONS === "true",
+    const shared: Omit<NativeRuntimeOptions, "toolPort" | "native"> = {
       controlPlane: control,
-      broker: { socket: required(env, "SANDLANE_BROKER_SOCKET"), token: brokerToken, nodeId },
       concurrency,
       tools: {
         provider: externalMcp
@@ -411,44 +471,6 @@ async function main(): Promise<void> {
           );
         }
       },
-      gateways: {
-        model: {
-          ...modelListener,
-          hostname: required(env, "SANDLANE_MODEL_GATEWAY_HOSTNAME"),
-          tls: { key: modelKey, cert: modelCert }
-        },
-        tool: {
-          ...toolListener,
-          hostname: required(env, "SANDLANE_TOOL_MCP_HOSTNAME"),
-          tls: { key: toolKey, cert: toolCert }
-        }
-      },
-      model: {
-        functions: functions as Record<string, string[]>,
-        fileFunctions: fileFunctions as Record<string, string[]>,
-        messagesAuth: messagesAuth as MessagesAuth,
-        maxOutputTokens: integer(env, "SANDLANE_MODEL_MAX_OUTPUT_TOKENS", 32_000, 16, 1_000_000),
-        timeoutMs: integer(env, "SANDLANE_MODEL_GATEWAY_TIMEOUT_MS", 600_000, 10_000, 1_800_000),
-        warmup: recorder
-          ? {
-              log: (code, fields) => {
-                console.debug(
-                  JSON.stringify({ type: "model-upstream", level: "debug", code, ...fields })
-                );
-                if (code === "UPSTREAM_PRECONNECTED")
-                  observe({
-                    type: "upstream.preconnect",
-                    ok: true,
-                    elapsedMs: Number(fields.elapsedMs)
-                  });
-                else if (code === "UPSTREAM_PRECONNECT_FAILED")
-                  observe({ type: "upstream.preconnect", ok: false, error: String(fields.error) });
-              }
-            }
-          : undefined,
-        timing: value => console.info(JSON.stringify({ type: "model-timing", ...value }))
-      },
-      ...driverDefaults,
       ...(recorder
         ? {
             track: <T>(gateway: "model" | "tool", work: () => Promise<T>) =>
@@ -467,7 +489,73 @@ async function main(): Promise<void> {
       endpoints: statusEndpoint ? [statusEndpoint] : [],
       resources: [...(memory ? [memory] : []), ...(externalMcp ? [externalMcp] : [])],
       log
-    });
+    };
+    const runtime = native
+      ? await createNativeRuntime({
+          ...shared,
+          onTiming: driverDefaults.onTiming,
+          toolPort: toolListener.port,
+          native
+        })
+      : await createManagedRuntime({
+          ...shared,
+          nativeSessions: env.SANDLANE_NATIVE_SESSIONS === "true",
+          broker: { socket: required(env, "SANDLANE_BROKER_SOCKET"), token: brokerToken!, nodeId },
+          gateways: {
+            model: {
+              ...modelListener!,
+              hostname: required(env, "SANDLANE_MODEL_GATEWAY_HOSTNAME"),
+              tls: { key: modelKey, cert: modelCert }
+            },
+            tool: {
+              ...toolListener,
+              hostname: required(env, "SANDLANE_TOOL_MCP_HOSTNAME"),
+              tls: { key: toolKey, cert: toolCert }
+            }
+          },
+          model: {
+            functions: functions as Record<string, string[]>,
+            fileFunctions: fileFunctions as Record<string, string[]>,
+            messagesAuth: messagesAuth as MessagesAuth,
+            maxOutputTokens: integer(
+              env,
+              "SANDLANE_MODEL_MAX_OUTPUT_TOKENS",
+              32_000,
+              16,
+              1_000_000
+            ),
+            timeoutMs: integer(
+              env,
+              "SANDLANE_MODEL_GATEWAY_TIMEOUT_MS",
+              600_000,
+              10_000,
+              1_800_000
+            ),
+            warmup: recorder
+              ? {
+                  log: (code, fields) => {
+                    console.debug(
+                      JSON.stringify({ type: "model-upstream", level: "debug", code, ...fields })
+                    );
+                    if (code === "UPSTREAM_PRECONNECTED")
+                      observe({
+                        type: "upstream.preconnect",
+                        ok: true,
+                        elapsedMs: Number(fields.elapsedMs)
+                      });
+                    else if (code === "UPSTREAM_PRECONNECT_FAILED")
+                      observe({
+                        type: "upstream.preconnect",
+                        ok: false,
+                        error: String(fields.error)
+                      });
+                  }
+                }
+              : undefined,
+            timing: value => console.info(JSON.stringify({ type: "model-timing", ...value }))
+          },
+          ...driverDefaults
+        });
     let grace: ReturnType<typeof setTimeout> | undefined;
     const stop = () => {
       if (grace) return;

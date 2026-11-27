@@ -267,15 +267,22 @@ export function parseLease(value: unknown, adjusted: LeaseAdjusted = () => {}): 
   const identity = object(run.identity);
   const input = object(run.input);
   const credentials = object(v.credentials);
-  const model = object(credentials.model_service);
+  // Absent for a Run placed on its owner's local runner: that CLI uses its own model account.
+  const model =
+    credentials.model_service === undefined || credentials.model_service === null
+      ? undefined
+      : object(credentials.model_service);
   if (run.execution_profile !== "sandbox") invalid();
   const harness =
     run.harness === undefined || run.harness === null ? DEFAULT_HARNESS : text(run.harness, 32);
   // An unknown Harness, or a model service of another wire, can never run.
-  if (!Object.hasOwn(HARNESS_WIRES, harness) || model.wire_api !== HARNESS_WIRES[harness])
+  if (
+    !Object.hasOwn(HARNESS_WIRES, harness) ||
+    (model && model.wire_api !== HARNESS_WIRES[harness])
+  )
     invalid();
-  const baseUri = text(model.base_uri, 2048);
-  if (!/^https:\/\//.test(baseUri)) invalid();
+  const baseUri = model ? text(model.base_uri, 2048) : "";
+  if (model && !/^https:\/\//.test(baseUri)) invalid();
   const history = (input.history === undefined ? [] : input.history) as unknown;
   if (!Array.isArray(history) || history.length > 10_000) invalid();
   const messages = history.map(item => {
@@ -360,15 +367,19 @@ export function parseLease(value: unknown, adjusted: LeaseAdjusted = () => {}): 
     }),
     credentials: Object.freeze({
       agent_token: secret(credentials.agent_token),
-      model_service: Object.freeze({
-        base_uri: baseUri,
-        wire_api: HARNESS_WIRES[harness]!,
-        model: text(model.model, 256),
-        ...(model.reasoning_effort === undefined || model.reasoning_effort === null
-          ? {}
-          : { reasoning_effort: oneOf(model.reasoning_effort, REASONING_EFFORTS) }),
-        api_key: text(model.api_key, 8192)
-      }),
+      ...(model
+        ? {
+            model_service: Object.freeze({
+              base_uri: baseUri,
+              wire_api: HARNESS_WIRES[harness]!,
+              model: text(model.model, 256),
+              ...(model.reasoning_effort === undefined || model.reasoning_effort === null
+                ? {}
+                : { reasoning_effort: oneOf(model.reasoning_effort, REASONING_EFFORTS) }),
+              api_key: text(model.api_key, 8192)
+            })
+          }
+        : {}),
       ...(files?.length ? { files } : {})
     })
   });

@@ -55,6 +55,9 @@ type AdapterOptions = {
   workspace: string;
   onTiming?: (runId: string, phase: string, elapsedMs: number) => void;
   reasoningEffort?: "low" | "medium" | "high";
+  /** Codex sandbox of the thread. Default: none in file mode (the container is the sandbox),
+   * read-only otherwise. A native runner on the user's host sets `workspace-write`. */
+  sandbox?: "read-only" | "workspace-write" | "danger-full-access";
 } & (
   | { transport: HarnessTransport }
   | { home: string; command?: string; args?: string[]; managed?: CodexManagedConfig }
@@ -80,6 +83,7 @@ export class CodexRunAdapter extends EventEmitter implements HarnessDriver {
   private readonly workspace: string;
   private readonly onTiming: AdapterOptions["onTiming"];
   private readonly reasoningEffort: AdapterOptions["reasoningEffort"];
+  private readonly sandbox: AdapterOptions["sandbox"];
   private startedAt = 0;
   private firstText = false;
   private completedSuccessfully = false;
@@ -93,6 +97,12 @@ export class CodexRunAdapter extends EventEmitter implements HarnessDriver {
     )
       throw new Error("Invalid reasoning effort");
     this.reasoningEffort = options.reasoningEffort;
+    if (
+      options.sandbox !== undefined &&
+      !["read-only", "workspace-write", "danger-full-access"].includes(options.sandbox)
+    )
+      throw new Error("Invalid Codex sandbox");
+    this.sandbox = options.sandbox;
     if ("transport" in options) this.transport = options.transport;
     else {
       const managed = options.managed ? codexManagedConfig(options.managed) : undefined;
@@ -192,7 +202,8 @@ export class CodexRunAdapter extends EventEmitter implements HarnessDriver {
         // File mode runs commands in the container itself (no network, read-only root, resource
         // limits); a Codex sandbox inside it cannot be set up and would block the work. Without
         // files the shell tool is off and the read-only sandbox stays as a second fence.
-        sandbox: this.input.fileTools === true ? "danger-full-access" : "read-only",
+        sandbox:
+          this.sandbox ?? (this.input.fileTools === true ? "danger-full-access" : "read-only"),
         approvalPolicy: "never",
         ...(this.input.instructions ? { baseInstructions: this.input.instructions } : {})
       })) as { thread?: { id?: string; path?: string } };

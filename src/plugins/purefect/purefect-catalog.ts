@@ -29,6 +29,9 @@ import {
 
 /** Tool provider server ID; also the MCP server name, so the model sees `mcp__purefect...`. */
 export const PUREFECT_TOOL_SERVER = "purefect";
+/** Server name of the tool gateway for Runs on the owner's own host (native sandbox): that CLI may
+ * already have a personal server named `purefect`, which is switched off for the Run. */
+export const PUREFECT_NATIVE_TOOL_SERVER = "purefect-run";
 export const PUREFECT_CALL = "purefect_call";
 export const LIST_API_DOCS = "list_api_docs";
 export const READ_API_DOC = "read_api_doc";

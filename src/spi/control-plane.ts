@@ -154,7 +154,9 @@ export interface Lease {
   /** Never logged, never passed to a sandbox. */
   readonly credentials: {
     readonly agent_token: ExpiringSecret;
-    readonly model_service: ModelService;
+    /** Absent when the runner's CLI uses its own configured model account (a sandbox whose
+     * capabilities declare `ownModel`); such a lease never reaches a platform model gateway. */
+    readonly model_service?: ModelService;
     /** Conversation files to stage for this Run; absent = none. */
     readonly files?: readonly LeaseFile[];
   };
