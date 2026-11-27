@@ -19,6 +19,7 @@ import {
   parsePromptFormat,
   type PromptFormat
 } from "../../common/turn-envelope.js";
+import { MAX_RUN_MS } from "../../common/run-limits.js";
 
 /** Broker inputs originate from the authenticated scheduler, never from a model. */
 export interface RunSpec {
@@ -100,7 +101,7 @@ export function parseRunSpec(value: unknown, now = Date.now()): RunSpec {
     Number(v.generation) < 1 ||
     !Number.isSafeInteger(v.expiresAt) ||
     Number(v.expiresAt) <= now ||
-    Number(v.expiresAt) > now + 30 * 60_000 ||
+    Number(v.expiresAt) > now + MAX_RUN_MS ||
     typeof v.prompt !== "string" ||
     !v.prompt.trim() ||
     Buffer.byteLength(v.prompt) > promptByteLimit(v.promptFormat)

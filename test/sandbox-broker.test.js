@@ -30,6 +30,7 @@ import { claudeCodeLauncher } from "../dist/harness/claude-code/claude-code-laun
 import { BrokerClient } from "../dist/sandbox/docker/client.js";
 import { listenUnix } from "../dist/sandbox/docker/server.js";
 import { openBrokerChannel } from "../dist/sandbox/docker/channel-client.js";
+import { MAX_RUN_MS } from "../dist/common/run-limits.js";
 
 class FakeEngine {
   containers = new Map();
@@ -222,7 +223,7 @@ test("strict RunSpec rejects Docker flags, credentials, traversal and unbounded 
     { tenantId: "../x" },
     { generation: 0 },
     { expiresAt: Date.now() - 1 },
-    { expiresAt: Date.now() + 31 * 60_000 }
+    { expiresAt: Date.now() + MAX_RUN_MS + 60_000 }
   ]) {
     assert.throws(() => parseRunSpec(spec(extra)), /Invalid|Unexpected/);
   }

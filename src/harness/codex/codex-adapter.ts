@@ -32,6 +32,7 @@ import type {
 import { codexManagedConfig, type CodexManagedConfig } from "./codex-managed-config.js";
 import { LocalProcessTransport } from "./local-process-transport.js";
 import { nativeThread, type NativeThread } from "../../common/native-session.js";
+import { MAX_RUN_MS } from "../../common/run-limits.js";
 
 /** Codex app-server speaks Responses to the model gateway; a fresh process for every Run. */
 export const CODEX_CAPABILITIES: HarnessCapabilities = Object.freeze({
@@ -121,7 +122,7 @@ export class CodexRunAdapter extends EventEmitter implements HarnessDriver {
     if (
       !Number.isSafeInteger(input.expiresAt) ||
       input.expiresAt <= Date.now() ||
-      input.expiresAt > Date.now() + 30 * 60_000 ||
+      input.expiresAt > Date.now() + MAX_RUN_MS ||
       !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(input.runId) ||
       typeof input.prompt !== "string" ||
       !input.prompt.trim() ||
@@ -154,7 +155,7 @@ export class CodexRunAdapter extends EventEmitter implements HarnessDriver {
       () => {
         void this.cancel().catch(() => {});
       },
-      Math.min(input.expiresAt - Date.now(), 30 * 60_000)
+      Math.min(input.expiresAt - Date.now(), MAX_RUN_MS)
     );
     let thread: NativeThread | undefined;
     try {

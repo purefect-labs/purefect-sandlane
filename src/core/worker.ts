@@ -54,6 +54,7 @@ import { FrozenInputContext, executionTurnInput } from "./turn-input.js";
 import { createHash } from "node:crypto";
 import { nativeKindForHarness, type NativeSnapshot } from "../common/native-session.js";
 import type { NativeCacheUse, NativeSessionCache } from "./native-session-cache.js";
+import { MAX_RUN_MS } from "../common/run-limits.js";
 
 export type LaneLog = (code: string, fields?: Readonly<Record<string, string | number>>) => void;
 
@@ -100,7 +101,6 @@ export interface LaneOptions {
   readonly download?: typeof fetch;
 }
 
-const MAX_RUN_MS = 30 * 60_000;
 /** Keep a bounded window after the CLI stops for sandbox shutdown, final event sync and complete.
  * Engine deadlines include this reserve; without it a turn that reaches its normal limit can
  * lose its lease while reporting an otherwise valid terminal outcome. */
