@@ -45,6 +45,7 @@ import {
 import { BrokerClient } from "../sandbox/docker/client.js";
 import { createManagedRuntime } from "../runtime/managed.js";
 import { createNativeRuntime, type NativeRuntimeOptions } from "../runtime/native.js";
+import { nativeSettings } from "./native-settings.js";
 import type { ContextProvider } from "../spi/context.js";
 import type { ReasoningEffort } from "../spi/control-plane.js";
 import type { StatusObserver } from "../spi/status.js";
@@ -106,39 +107,93 @@ function listener(env: Env, prefix: string) {
   return { bind, port: Number(port) };
 }
 
-/** Native mode (SANDLANE_SANDBOX=native): the owner's CLIs on this host. Workdir and CLIs are
- * the owner's choice; the default switched-off servers are those of purefect-client. */
-function nativeSettings(env: Env) {
-  const workdir = required(env, "SANDLANE_NATIVE_WORKDIR");
-  if (!isAbsolute(workdir)) throw new Error("SANDLANE_NATIVE_WORKDIR must be absolute");
-  const harnesses: Partial<Record<"codex" | "claude-code", { command: string }>> = {};
-  for (const [id, key] of [
-    ["codex", "SANDLANE_NATIVE_CODEX"],
-    ["claude-code", "SANDLANE_NATIVE_CLAUDE_CODE"]
-  ] as const) {
-    const command = env[key];
-    if (command === undefined) continue;
-    if (!isAbsolute(command)) throw new Error(`${key} must be an absolute path`);
-    harnesses[id] = { command };
-  }
-  if (!Object.keys(harnesses).length)
-    throw new Error("Native mode needs SANDLANE_NATIVE_CODEX or SANDLANE_NATIVE_CLAUDE_CODE");
-  const codexSandbox = env.SANDLANE_NATIVE_CODEX_SANDBOX ?? "workspace-write";
-  if (!["read-only", "workspace-write", "danger-full-access"].includes(codexSandbox))
-    throw new Error("Invalid SANDLANE_NATIVE_CODEX_SANDBOX");
-  return {
-    workdir,
+/** Model gateway settings of managed mode: the function names each Harness may call and the
+ * Messages authentication of the upstream. */
+function modelSettings(
+  env: Env,
+  {
     harnesses,
-    disabledMcpServers: list(
-      env,
-      "SANDLANE_NATIVE_DISABLED_MCP",
-      ["purefect", "purefect-client"],
-      /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
-    ),
-    codexSandbox: codexSandbox as "read-only" | "workspace-write" | "danger-full-access",
-    // The control plane's settings and credentials (and the user's own token variables) never
-    // reach the CLI.
-    strippedEnvPrefixes: ["PUREFECT_"]
+    toolServer,
+    enabledTools,
+    control,
+    externalMcp
+  }: {
+    harnesses: Readonly<Record<string, unknown>>;
+    toolServer: string;
+    enabledTools: readonly string[];
+    control: PapiControlPlane;
+    externalMcp: { tools: readonly { alias: string }[] } | undefined;
+  }
+) {
+  const rawFunctions = env.SANDLANE_MODEL_FUNCTION_INVENTORY;
+  if (rawFunctions !== undefined && rawFunctions.length > 16_000)
+    throw new Error("Invalid SANDLANE_MODEL_FUNCTION_INVENTORY");
+  const functions: unknown =
+    rawFunctions === undefined
+      ? builtinFunctionInventory(toolServer, enabledTools)
+      : JSON.parse(rawFunctions);
+  if (
+    !functions ||
+    typeof functions !== "object" ||
+    Array.isArray(functions) ||
+    Object.entries(functions).some(
+      ([harness, names]) =>
+        !Object.hasOwn(harnesses, harness) ||
+        !Array.isArray(names) ||
+        names.length > 64 ||
+        new Set(names).size !== names.length ||
+        names.some(v => typeof v !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(v))
+    )
+  )
+    throw new Error("Invalid SANDLANE_MODEL_FUNCTION_INVENTORY");
+  // An explicit inventory must admit the enabled control plane tools: they are offered per lease,
+  // and a CLI offering one the gateway does not admit has every model request rejected.
+  if (rawFunctions !== undefined) {
+    const controlNames = (control.controlTools ?? [])
+      .map(tool => tool.name)
+      .filter(name => enabledTools.includes(name));
+    controlNames.push(
+      ...(externalMcp?.tools.map(tool => tool.alias).filter(name => enabledTools.includes(name)) ??
+        [])
+    );
+    const missing = missingFunctions(
+      functions as Record<string, string[]>,
+      builtinFunctionInventory(toolServer, controlNames)
+    );
+    if (missing.length)
+      throw new Error(
+        `SANDLANE_MODEL_FUNCTION_INVENTORY lacks the enabled control plane tools (${missing.join(", ")}): add them, or remove the tools from SANDLANE_ENABLED_TOOLS`
+      );
+  }
+  // Built-in file and command functions per Harness, admitted for file-mode Runs only
+  // (conversation files in the sandbox). SANDLANE_MODEL_FILE_FUNCTION_INVENTORY overrides them,
+  // e.g. when a CLI version names its shell tool differently.
+  const rawFileFunctions = env.SANDLANE_MODEL_FILE_FUNCTION_INVENTORY;
+  if (rawFileFunctions !== undefined && rawFileFunctions.length > 2_000)
+    throw new Error("Invalid SANDLANE_MODEL_FILE_FUNCTION_INVENTORY");
+  const fileFunctions: unknown =
+    rawFileFunctions === undefined ? builtinFileFunctionInventory() : JSON.parse(rawFileFunctions);
+  if (
+    !fileFunctions ||
+    typeof fileFunctions !== "object" ||
+    Array.isArray(fileFunctions) ||
+    Object.entries(fileFunctions).some(
+      ([harness, names]) =>
+        !Object.hasOwn(harnesses, harness) ||
+        !Array.isArray(names) ||
+        names.length > 8 ||
+        new Set(names).size !== names.length ||
+        names.some(v => typeof v !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(v))
+    )
+  )
+    throw new Error("Invalid SANDLANE_MODEL_FILE_FUNCTION_INVENTORY");
+  const messagesAuth = env.SANDLANE_MODEL_MESSAGES_AUTH ?? "x-api-key";
+  if (!["x-api-key", "bearer", "both"].includes(messagesAuth))
+    throw new Error("Invalid SANDLANE_MODEL_MESSAGES_AUTH");
+  return {
+    functions: functions as Record<string, string[]>,
+    fileFunctions: fileFunctions as Record<string, string[]>,
+    messagesAuth: messagesAuth as MessagesAuth
   };
 }
 
@@ -260,71 +315,10 @@ async function main(): Promise<void> {
   const toolServer = nativeMode ? PUREFECT_NATIVE_TOOL_SERVER : PUREFECT_TOOL_SERVER;
   if (native?.disabledMcpServers.includes(toolServer))
     throw new Error("SANDLANE_NATIVE_DISABLED_MCP must not name the Run's tool server");
-  const rawFunctions = env.SANDLANE_MODEL_FUNCTION_INVENTORY;
-  if (rawFunctions !== undefined && rawFunctions.length > 16_000)
-    throw new Error("Invalid SANDLANE_MODEL_FUNCTION_INVENTORY");
-  const functions: unknown =
-    rawFunctions === undefined
-      ? builtinFunctionInventory(toolServer, enabledTools)
-      : JSON.parse(rawFunctions);
-  if (
-    !functions ||
-    typeof functions !== "object" ||
-    Array.isArray(functions) ||
-    Object.entries(functions).some(
-      ([harness, names]) =>
-        !Object.hasOwn(harnesses, harness) ||
-        !Array.isArray(names) ||
-        names.length > 64 ||
-        new Set(names).size !== names.length ||
-        names.some(v => typeof v !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(v))
-    )
-  )
-    throw new Error("Invalid SANDLANE_MODEL_FUNCTION_INVENTORY");
-  // An explicit inventory must admit the enabled control plane tools: they are offered per lease,
-  // and a CLI offering one the gateway does not admit has every model request rejected.
-  if (rawFunctions !== undefined) {
-    const controlNames = (control.controlTools ?? [])
-      .map(tool => tool.name)
-      .filter(name => enabledTools.includes(name));
-    controlNames.push(
-      ...(externalMcp?.tools.map(tool => tool.alias).filter(name => enabledTools.includes(name)) ??
-        [])
-    );
-    const missing = missingFunctions(
-      functions as Record<string, string[]>,
-      builtinFunctionInventory(toolServer, controlNames)
-    );
-    if (missing.length)
-      throw new Error(
-        `SANDLANE_MODEL_FUNCTION_INVENTORY lacks the enabled control plane tools (${missing.join(", ")}): add them, or remove the tools from SANDLANE_ENABLED_TOOLS`
-      );
-  }
-  // Built-in file and command functions per Harness, admitted for file-mode Runs only
-  // (conversation files in the sandbox). SANDLANE_MODEL_FILE_FUNCTION_INVENTORY overrides them,
-  // e.g. when a CLI version names its shell tool differently.
-  const rawFileFunctions = env.SANDLANE_MODEL_FILE_FUNCTION_INVENTORY;
-  if (rawFileFunctions !== undefined && rawFileFunctions.length > 2_000)
-    throw new Error("Invalid SANDLANE_MODEL_FILE_FUNCTION_INVENTORY");
-  const fileFunctions: unknown =
-    rawFileFunctions === undefined ? builtinFileFunctionInventory() : JSON.parse(rawFileFunctions);
-  if (
-    !fileFunctions ||
-    typeof fileFunctions !== "object" ||
-    Array.isArray(fileFunctions) ||
-    Object.entries(fileFunctions).some(
-      ([harness, names]) =>
-        !Object.hasOwn(harnesses, harness) ||
-        !Array.isArray(names) ||
-        names.length > 8 ||
-        new Set(names).size !== names.length ||
-        names.some(v => typeof v !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(v))
-    )
-  )
-    throw new Error("Invalid SANDLANE_MODEL_FILE_FUNCTION_INVENTORY");
-  const messagesAuth = env.SANDLANE_MODEL_MESSAGES_AUTH ?? "x-api-key";
-  if (!["x-api-key", "bearer", "both"].includes(messagesAuth))
-    throw new Error("Invalid SANDLANE_MODEL_MESSAGES_AUTH");
+  // Model gateway function inventories (managed mode only: native CLIs use their own models).
+  const model = nativeMode
+    ? undefined
+    : modelSettings(env, { harnesses, toolServer, enabledTools, control, externalMcp });
 
   // Model gateway: Responses and Messages over TLS, upstream from the lease's model service.
   // (None in native mode: the owner's CLIs use their own model accounts.)
@@ -359,6 +353,7 @@ async function main(): Promise<void> {
   const installed = installPurefectTools(
     {
       gateway: env.PUREFECT_TOOL_ORIGIN ?? engineOrigin,
+      serverId: toolServer,
       targetRef,
       targetVersion,
       docs
@@ -514,9 +509,7 @@ async function main(): Promise<void> {
             }
           },
           model: {
-            functions: functions as Record<string, string[]>,
-            fileFunctions: fileFunctions as Record<string, string[]>,
-            messagesAuth: messagesAuth as MessagesAuth,
+            ...model!,
             maxOutputTokens: integer(
               env,
               "SANDLANE_MODEL_MAX_OUTPUT_TOKENS",

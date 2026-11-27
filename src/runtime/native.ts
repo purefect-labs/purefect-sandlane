@@ -30,20 +30,19 @@ import {
   type NativeLaunchInput
 } from "../sandbox/native/native-sandbox.js";
 import type { HarnessLaunch } from "../spi/harness.js";
-import type { ManagedRuntimeOptions } from "./managed.js";
+import type { ComposedRuntimeOptions } from "./managed.js";
 import { createRuntime, type RuntimeHandle } from "./runtime.js";
 
 /** Experimental 0.x composition of a runner on the user's own host: the user's CLIs run as this
  * OS user with their own model accounts (NativeSandbox), so there is no model gateway and no
  * Broker. The tool gateway listens on 127.0.0.1 only. The control plane must route to this
  * runner only Runs its owner may run with the owner's local tools. */
-export interface NativeRuntimeOptions extends Omit<
-  ManagedRuntimeOptions,
-  "nativeSessions" | "broker" | "gateways" | "model" | "harnesses" | "reasoningEffort"
-> {
+export interface NativeRuntimeOptions extends ComposedRuntimeOptions {
   /** Loopback port of the tool gateway. */
   readonly toolPort: number;
   readonly native: {
+    /** The machine's owner; only that member's Runs in that tenant start (see NativeSandbox). */
+    readonly owner: { readonly tenantId: string; readonly memberId: string };
     readonly workdir: string;
     /** Absolute paths of the locally installed CLIs this runner offers. */
     readonly harnesses: Readonly<Partial<Record<"codex" | "claude-code", { command: string }>>>;
@@ -55,8 +54,9 @@ export interface NativeRuntimeOptions extends Omit<
   };
 }
 
-/** Driver factories over the user's installed CLIs (see NativeSandbox). */
-function nativeDrivers(
+/** Driver factories over the user's installed CLIs (see NativeSandbox); used by
+ * createNativeRuntime, exported for tests and custom compositions. */
+export function nativeDrivers(
   native: NativeRuntimeOptions["native"],
   onTiming: NativeRuntimeOptions["onTiming"]
 ): Record<string, NativeDriverFactory> {
@@ -122,6 +122,7 @@ export async function createNativeRuntime(options: NativeRuntimeOptions): Promis
     "sandlane-tools"
   );
   const sandbox = new NativeSandbox({
+    owner: options.native.owner,
     workdir: options.native.workdir,
     mcpUrl: `http://127.0.0.1:${options.toolPort}/mcp`,
     drivers: nativeDrivers(options.native, options.onTiming),

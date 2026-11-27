@@ -107,7 +107,8 @@ export class ManagedPurefectAdapter implements ToolProvider {
   ) {
     if (
       !deployment ||
-      deployment.serverId !== "purefect" ||
+      typeof deployment.serverId !== "string" ||
+      !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(deployment.serverId) ||
       !Number.isSafeInteger(deployment.targetVersion) ||
       deployment.targetVersion < 1 ||
       typeof deployment.targetRef !== "string" ||

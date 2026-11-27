@@ -30,6 +30,7 @@ SandLane 是面向多租户、多用户控制面的自托管 Agent CLI 执行平
 
 - [控制面契约](./control-plane.md)
 - [日常运维](./operations.md)、[状态面板](./status-panel.md)
+- [本机 Runner](./local-runner.md)（在所有者自己的 Mac 上用本机 CLI 执行；实验性，非沙箱）
 - [沙箱验证](./sandbox-validation.md)
 - [安全说明](../SECURITY.md)、[开发与贡献](../CONTRIBUTING.md)
 - [变更记录](../CHANGELOG.md)、[发布流程](./releasing.md)

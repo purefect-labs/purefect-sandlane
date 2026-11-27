@@ -41,6 +41,10 @@ export interface NativeLaunchInput {
 export type NativeDriverFactory = (input: NativeLaunchInput) => Promise<HarnessDriver>;
 
 export interface NativeSandboxOptions {
+  /** The machine's owner: only that member's Runs in that tenant start here. The control plane
+   * routes them by lane; this is the local check that refuses any other Run before a directory
+   * is created or a CLI starts. */
+  readonly owner: { readonly tenantId: string; readonly memberId: string };
   /** Root working directory. Each Run works in `<workdir>/<tenant>/<member>`, so different
    * owners never share files; Runs of the same owner take that directory one at a time. */
   readonly workdir: string;
@@ -64,8 +68,8 @@ const SEGMENT = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 /** Runs the user's own CLI directly on this host, as this OS user (`isolation: "local"`). The CLI
  * keeps its own model account (`ownModel`), settings and tools; the Run adds only its tool
  * gateway capability, and the user's personal platform servers are switched off. Nothing stands
- * between the CLI and the host: the control plane must route to this runner only Runs of its
- * owner. Conversation files are not staged on the host (such Runs are refused). */
+ * between the CLI and the host: the machine belongs to its owner's trust domain, and only that
+ * owner's Runs start here. Conversation files are not staged on the host (such Runs are refused). */
 export class NativeSandbox implements SandboxProvider {
   readonly capabilities = Object.freeze({
     isolation: "local" as const,
@@ -80,8 +84,17 @@ export class NativeSandbox implements SandboxProvider {
 
   constructor(options: NativeSandboxOptions) {
     if (!path.isAbsolute(options.workdir)) throw new Error("INVALID_NATIVE_WORKDIR");
+    if (
+      !SEGMENT.test(options.owner?.tenantId ?? "") ||
+      !SEGMENT.test(options.owner?.memberId ?? "")
+    )
+      throw new Error("INVALID_NATIVE_OWNER");
     if (!Object.keys(options.drivers).length) throw new Error("INVALID_NATIVE_HARNESSES");
-    this.#options = Object.freeze({ ...options, drivers: Object.freeze({ ...options.drivers }) });
+    this.#options = Object.freeze({
+      ...options,
+      owner: Object.freeze({ ...options.owner }),
+      drivers: Object.freeze({ ...options.drivers })
+    });
     this.#home = options.home ?? os.homedir();
     const stripped = ["SANDLANE_", ...(options.strippedEnvPrefixes ?? [])].map(prefix =>
       prefix.toUpperCase()
@@ -103,6 +116,10 @@ export class NativeSandbox implements SandboxProvider {
       ? this.#options.drivers[request.harness]
       : undefined;
     if (!create) throw new Error(HARNESS_UNAVAILABLE);
+    // Before anything touches the host: only the owner's own Runs (codes only, no identifiers).
+    const { owner } = this.#options;
+    if (request.tenantId !== owner.tenantId || request.ownerMemberId !== owner.memberId)
+      throw new Error("SANDBOX_OWNER_MISMATCH");
     if (request.inputs?.length) throw new Error(INPUTS_UNAVAILABLE);
     const member = request.tenantAccessId ?? request.userId;
     if (!SEGMENT.test(request.tenantId) || !SEGMENT.test(member))

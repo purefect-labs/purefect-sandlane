@@ -16,7 +16,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -26,6 +27,21 @@ import {
 import { claudeCodeNativeLaunch } from "../dist/harness/claude-code/claude-code-native.js";
 import { NativeSandbox } from "../dist/sandbox/native/native-sandbox.js";
 import { createLoopbackToolMcpServer } from "../dist/gateway/tool/mcp-server.js";
+import { RunCredentialRegistry } from "../dist/core/credentials.js";
+import { LocalToolAuthority } from "../dist/gateway/tool/local-authority.js";
+import { ToolGateway } from "../dist/gateway/tool/gateway.js";
+import { ApiDocs, installPurefectTools } from "../dist/plugins/purefect/purefect-catalog.js";
+import { nativeDrivers } from "../dist/runtime/native.js";
+import { NATIVE_ALWAYS_DISABLED_MCP, nativeSettings } from "../dist/bin/native-settings.js";
+import {
+  localRunnerEnv,
+  parseLocalRunnerConfig,
+  readLocalRunnerConfig
+} from "../dist/bin/local-runner-config.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+
+const FAKE_CLAUDE = fileURLToPath(new URL("../fixtures/fake-claude-code.js", import.meta.url));
 
 const CAPABILITY = "t".repeat(43);
 const config = (changes = {}) => ({
@@ -105,6 +121,7 @@ function request(changes = {}) {
     harness: "codex",
     tenantId: "7",
     tenantAccessId: "1001",
+    ownerMemberId: "1001",
     runId: "1",
     userId: "401",
     generation: 1,
@@ -143,6 +160,7 @@ test("native sandbox: per-owner directory, clean environment, one Run per direct
     delete process.env.CONTROL_SECRET_FOR_TEST;
   });
   const fresh = new NativeSandbox({
+    owner: { tenantId: "7", memberId: "1001" },
     workdir: root,
     mcpUrl: "http://127.0.0.1:4100/mcp",
     drivers: { codex: async input => (launches.push(input), stubDriver()) },
@@ -174,6 +192,7 @@ test("native sandbox: per-owner directory, clean environment, one Run per direct
     secondOpened = true;
     return session;
   });
+  // A digital employee's Run of the same owner works in the employee's own directory.
   const other = await fresh.open(request({ tenantAccessId: "1002" }), new AbortController().signal);
   await new Promise(resolve => setTimeout(resolve, 20));
   assert.equal(secondOpened, false);
@@ -200,9 +219,10 @@ test("native sandbox: per-owner directory, clean environment, one Run per direct
     fresh.open(request({ inputs: [{ name: "a.txt" }] }), new AbortController().signal),
     { message: "INPUTS_UNAVAILABLE" }
   );
-  await assert.rejects(fresh.open(request({ tenantId: "../x" }), new AbortController().signal), {
-    message: "SANDBOX_UNAVAILABLE"
-  });
+  await assert.rejects(
+    fresh.open(request({ tenantAccessId: "../x" }), new AbortController().signal),
+    { message: "SANDBOX_UNAVAILABLE" }
+  );
 });
 
 test("loopback tool gateway answers only requests addressed to 127.0.0.1", async t => {
@@ -234,4 +254,320 @@ test("loopback tool gateway answers only requests addressed to 127.0.0.1", async
     });
   assert.equal(await post(`localhost:${port}`), 403, "another host name is refused");
   assert.equal(await post(`127.0.0.1:${port}`), 401, "unknown capability");
+});
+
+test("native sandbox runs only its owner's Runs and refuses others before touching the host", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "native-owner-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  let created = 0;
+  const sandbox = new NativeSandbox({
+    owner: { tenantId: "7", memberId: "1001" },
+    workdir: root,
+    mcpUrl: "http://127.0.0.1:4100/mcp",
+    drivers: { codex: async () => (created++, stubDriver()) },
+    disabledMcpServers: [],
+    home: root
+  });
+  for (const changes of [
+    { ownerMemberId: "1002" },
+    { ownerMemberId: undefined },
+    { tenantId: "8" },
+    { tenantId: "8", ownerMemberId: "1001" }
+  ])
+    await assert.rejects(sandbox.open(request(changes), new AbortController().signal), {
+      message: "SANDBOX_OWNER_MISMATCH"
+    });
+  assert.equal(created, 0, "no CLI was prepared");
+  await assert.rejects(stat(path.join(root, "8")), { code: "ENOENT" });
+  await assert.rejects(stat(path.join(root, "7")), { code: "ENOENT" });
+  const session = await sandbox.open(request(), new AbortController().signal);
+  assert.equal(created, 1);
+  await session.close();
+  assert.throws(
+    () => new NativeSandbox({ ...sandboxOptions(root), owner: { tenantId: "7" } }),
+    /INVALID_NATIVE_OWNER/
+  );
+});
+
+function sandboxOptions(root) {
+  return {
+    owner: { tenantId: "7", memberId: "1001" },
+    workdir: root,
+    mcpUrl: "http://127.0.0.1:4100/mcp",
+    drivers: { codex: async () => stubDriver() },
+    disabledMcpServers: [],
+    home: root
+  };
+}
+
+test("personal Purefect MCP servers stay switched off; settings can only add names", () => {
+  const base = {
+    SANDLANE_NATIVE_WORKDIR: "/tmp/work",
+    SANDLANE_NATIVE_CODEX: "/usr/local/bin/codex",
+    SANDLANE_NATIVE_OWNER_TENANT: "7",
+    SANDLANE_NATIVE_OWNER_MEMBER: "1001"
+  };
+  assert.deepEqual(nativeSettings(base).disabledMcpServers, [...NATIVE_ALWAYS_DISABLED_MCP]);
+  assert.deepEqual(
+    nativeSettings({ ...base, SANDLANE_NATIVE_DISABLED_MCP: "my-crm, purefect" })
+      .disabledMcpServers,
+    ["purefect", "purefect-client", "my-crm"]
+  );
+  assert.ok(
+    nativeSettings({ ...base, SANDLANE_NATIVE_DISABLED_MCP: "" }).disabledMcpServers.includes(
+      "purefect-client"
+    ),
+    "an empty setting does not clear the mandatory names"
+  );
+  assert.deepEqual(nativeSettings(base).owner, { tenantId: "7", memberId: "1001" });
+  for (const bad of [
+    { SANDLANE_NATIVE_OWNER_MEMBER: undefined },
+    { SANDLANE_NATIVE_OWNER_TENANT: "0" },
+    { SANDLANE_NATIVE_OWNER_MEMBER: "x" },
+    { SANDLANE_NATIVE_DISABLED_MCP: "bad name" },
+    { SANDLANE_NATIVE_CODEX: "codex" },
+    { SANDLANE_NATIVE_CODEX: undefined },
+    { SANDLANE_NATIVE_WORKDIR: "work" },
+    { SANDLANE_NATIVE_CODEX_SANDBOX: "none" }
+  ])
+    assert.throws(() => nativeSettings({ ...base, ...bad }));
+});
+
+test("native launches carry no web, model or tool-set overrides: the owner's CLI settings apply", () => {
+  // Trust domain of the owner's machine (docs/local-runner.md): the platform's web and
+  // confirmation policies are not translated; only the platform credential boundary is enforced.
+  const codex = codexNativeLaunch(config(), []).args.join(" ");
+  assert.ok(!/web_search|model=|model_provider|features\./.test(codex), codex);
+  const claude = claudeCodeNativeLaunch(config()).args;
+  assert.ok(!claude.includes("--tools") && !claude.includes("--model"));
+});
+
+const LOCAL_CONFIG = {
+  client_id: "local.owner-mac",
+  engine_origin: "https://engine.example.test",
+  control_site: "m-design",
+  control_tenant: "pf-sys",
+  owner: { tenant_id: "100", member_id: "100" },
+  lanes: ["local.100"],
+  client_module: "/opt/purefect-client/lib/purefect_client.js",
+  codex: "/usr/local/bin/codex"
+};
+
+test("local-runner configuration: owner-only file, absolute paths, valid ports and owner", async t => {
+  assert.equal(parseLocalRunnerConfig(LOCAL_CONFIG).owner.member_id, "100");
+  for (const bad of [
+    { engine_origin: "http://engine.example.test" },
+    { engine_origin: "https://user:pw@engine.example.test" },
+    { engine_origin: "https://engine.example.test/path" },
+    { owner: { tenant_id: "100" } },
+    { owner: { tenant_id: "0", member_id: "100" } },
+    { lanes: [] },
+    { lanes: ["Local.100"] },
+    { client_module: "lib/purefect_client.js" },
+    { workdir: "~/work" },
+    { codex: "codex" },
+    { codex: undefined },
+    { tool_port: 80 },
+    { tool_port: 70000 },
+    { tool_port: 19446, status_port: 19446 },
+    { concurrency: 9 },
+    { disabled_mcp: ["bad name"] },
+    { codex_sandbox: "none" },
+    { unknown_key: true }
+  ])
+    assert.throws(
+      () => parseLocalRunnerConfig({ ...LOCAL_CONFIG, ...bad }),
+      /Invalid local-runner setting/
+    );
+
+  const root = await mkdtemp(path.join(os.tmpdir(), "local-runner-config-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = path.join(root, "local-runner.json");
+  await writeFile(file, JSON.stringify(LOCAL_CONFIG), { mode: 0o644 });
+  await assert.rejects(readLocalRunnerConfig(file), /mode 0600/);
+  await chmod(file, 0o600);
+  assert.equal((await readLocalRunnerConfig(file)).client_id, "local.owner-mac");
+
+  const env = localRunnerEnv(LOCAL_CONFIG, "s".repeat(43), {
+    workdir: "/tmp/work",
+    runtimeId: "local.owner-mac.host"
+  });
+  assert.equal(env.SANDLANE_SANDBOX, "native");
+  assert.equal(env.SANDLANE_TOOL_MCP_BIND, "127.0.0.1");
+  assert.equal(env.SANDLANE_NATIVE_OWNER_MEMBER, "100");
+  assert.ok(!("SANDLANE_NATIVE_DISABLED_MCP" in env));
+  assert.doesNotThrow(
+    () => nativeSettings(env),
+    "the generated environment is a valid native setup"
+  );
+});
+
+test("native Purefect tools: MCP over loopback HTTP reaches the adapter; another server ID is refused", async t => {
+  const docs = await mkdtemp(path.join(os.tmpdir(), "native-docs-"));
+  t.after(() => rm(docs, { recursive: true, force: true }));
+  const calls = [];
+  const install = serverId =>
+    installPurefectTools(
+      {
+        gateway: "https://engine.example.test",
+        serverId,
+        targetRef: "local",
+        targetVersion: 1,
+        docs: undefined
+      },
+      settings => ({
+        request: async (api, params) => {
+          calls.push({ api, params, token: settings.accessToken });
+          return { success: true, data: { echoed: api } };
+        }
+      })
+    );
+  const run = async (gatewayServer, toolsServer) => {
+    const registry = new RunCredentialRegistry();
+    const { adapter } = install(toolsServer);
+    const authority = new LocalToolAuthority(
+      registry,
+      { serverId: gatewayServer, targetRef: "local", targetVersion: 1 },
+      adapter.tools
+    );
+    const gateway = new ToolGateway(
+      authority,
+      authority,
+      new Map([[gatewayServer, authority.bind(adapter)]])
+    );
+    const server = createLoopbackToolMcpServer(gateway, authority.lookup, adapter.tools);
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => new Promise(resolve => (server.closeAllConnections(), server.close(resolve))));
+    const credential = registry.register(
+      {
+        jobId: "1",
+        generation: 1,
+        runId: "21",
+        tenantId: "100",
+        userId: "11",
+        tenantAccessId: "100",
+        conversationId: "31",
+        attributes: { tenant_code: "perfect-ebiz", site: "blis" },
+        runtime: { runtimeId: "native", allocationId: "run-21-g1" },
+        harness: "codex",
+        modelWire: "responses",
+        modelAlias: "sandlane",
+        providerModel: "own-model",
+        baseUri: "",
+        enabledTools: ["purefect_call"],
+        expiresAt: Date.now() + 60_000
+      },
+      {
+        modelKey: "",
+        agentToken: { value: "a".repeat(43), expiresAt: Date.now() + 60_000 },
+        leaseUntil: Date.now() + 60_000
+      }
+    );
+    t.after(() => registry.revoke(credential));
+    const client = new Client({ name: "native-cli", version: "1" });
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${server.address().port}/mcp`), {
+        requestInit: { headers: { authorization: `Bearer ${credential.capabilities().tool}` } }
+      })
+    );
+    t.after(() => client.close());
+    return client.callTool({
+      name: "purefect_call",
+      arguments: { api_code: "pf.test.Demo::get", params: { id: "1" } }
+    });
+  };
+  const ok = await run("purefect-run", "purefect-run");
+  assert.ok(!ok.isError, JSON.stringify(ok));
+  assert.match(JSON.stringify(ok), /pf\.test\.Demo::get/);
+  assert.deepEqual(
+    calls.map(call => [call.api, call.token]),
+    [["pf.test.Demo::get", "a".repeat(43)]]
+  );
+  // Tools installed for another server than the gateway's deployment never run.
+  const refused = await run("purefect-run", "purefect");
+  assert.equal(refused.isError, true);
+  assert.equal(calls.length, 1);
+});
+
+async function fakeCli(root, script) {
+  const file = path.join(root, "cli.sh");
+  await writeFile(file, `#!/bin/sh\n${script}\n`, { mode: 0o700 });
+  return file;
+}
+
+async function nativeClaude(t, script, mode) {
+  const root = await mkdtemp(path.join(os.tmpdir(), "native-cli-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const command = await fakeCli(
+    root,
+    script.replace("$FAKE", `"${process.execPath}" "${FAKE_CLAUDE}"`)
+  );
+  const sandbox = new NativeSandbox({
+    owner: { tenantId: "7", memberId: "1001" },
+    workdir: path.join(root, "work"),
+    mcpUrl: "http://127.0.0.1:4100/mcp",
+    drivers: nativeDrivers(
+      {
+        owner: { tenantId: "7", memberId: "1001" },
+        workdir: root,
+        harnesses: { "claude-code": { command } },
+        disabledMcpServers: []
+      },
+      undefined
+    ),
+    disabledMcpServers: ["personal"],
+    env: { PATH: process.env.PATH, FAKE_MODE: mode, FAKE_LOG: path.join(root, "stdin.jsonl") },
+    home: path.join(root, "home")
+  });
+  const session = await sandbox.open(
+    request({ harness: "claude-code" }),
+    new AbortController().signal
+  );
+  const events = [];
+  session.driver.on("event", event => events.push(event.type));
+  return { root, session, events };
+}
+
+const runInput = () => ({ runId: "run-1", prompt: "Hello", expiresAt: Date.now() + 60_000 });
+
+test("native CLI lifecycle: a turn completes and the process is stopped on close", async t => {
+  const { session, events } = await nativeClaude(t, 'exec $FAKE "$@"', "text");
+  await session.driver.execute(runInput());
+  assert.equal(events.at(-1), "run.completed");
+  assert.equal(await session.close(), "stopped");
+});
+
+test("native CLI lifecycle: a CLI that fails to start or exits early ends the Run, never hangs", async t => {
+  const exited = await nativeClaude(t, "exit 3", "text");
+  await exited.session.driver.execute(runInput()).catch(() => {});
+  assert.ok(exited.events.at(-1)?.startsWith("run."), exited.events.join(","));
+  assert.notEqual(exited.events.at(-1), "run.completed");
+  assert.equal(await exited.session.close(), "stopped");
+});
+
+test("native CLI lifecycle: cancel stops the whole process group, children included", async t => {
+  const { root, session, events } = await nativeClaude(
+    t,
+    `sleep 30 & echo $! > "${"$"}{FAKE_LOG%/*}/child.pid"; exec $FAKE "$@"`,
+    "slow"
+  );
+  const running = session.driver.execute(runInput());
+  const until = async check => {
+    for (let i = 0; i < 200 && !check(); i++) await new Promise(r => setTimeout(r, 25));
+  };
+  await until(() => events.includes("message.delta"));
+  const child = Number((await readFile(path.join(root, "child.pid"), "utf8")).trim());
+  assert.doesNotThrow(() => process.kill(child, 0), "the CLI's child is running");
+  await session.driver.cancel();
+  await running.catch(() => {});
+  assert.equal(await session.close(), "stopped");
+  await until(() => {
+    try {
+      process.kill(child, 0);
+      return false;
+    } catch {
+      return true;
+    }
+  });
+  assert.throws(() => process.kill(child, 0), "the child went with the process group");
 });

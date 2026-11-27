@@ -724,16 +724,17 @@ class RunExecution {
     } catch {
       return failed("invalid_input", "The frozen Run input exceeds Worker limits");
     }
-    // A lease carries a model service exactly when this runner's CLI does not use its own model
-    // account: a mismatch is a routing error (the Run would bill or route its model wrongly).
-    const service = secrets.model_service;
-    if (!service !== (this.launcher.capabilities.ownModel === true))
+    // `local` Runs (own model account, no model service) run only on an own-model sandbox, and
+    // such a sandbox runs nothing else: a mismatch is a routing error, never a fallback.
+    const local = lease.run.placement === "local";
+    if (local !== (this.launcher.capabilities.ownModel === true))
       return failed(
         "model_service_unsupported",
-        service
-          ? "This runner uses its local CLI's own model and cannot run platform-model Runs"
-          : "The Run carries no model service"
+        local
+          ? "This Worker cannot run Runs placed on their owner's own machine"
+          : "This runner runs only Runs placed on its owner's own machine"
       );
+    const service = secrets.model_service;
     const model = service?.model ?? OWN_MODEL;
     if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(model))
       return failed("model_service_unsupported", "The configured model name is not supported");
@@ -929,6 +930,7 @@ class RunExecution {
           ...(lease.run.identity.tenant_access_id
             ? { tenantAccessId: lease.run.identity.tenant_access_id }
             : {}),
+          ...(lease.run.owner_member_id ? { ownerMemberId: lease.run.owner_member_id } : {}),
           generation: lease.generation,
           conversationId: lease.run.conversation_id,
           expiresAt: this.expiresAt,

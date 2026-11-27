@@ -136,6 +136,20 @@ DeepSeek、智谱、Qwen 等上游的协议、地址前缀、认证和实际验�
 
 控制面调用是 Worker 主动发起的 PAPI `claim` / `sync` / `complete`。
 
+## 本机模式（`SANDLANE_SANDBOX=native`）
+
+由 `sandlane-local-runner` 按 `~/.sandlane/local-runner.json` 设置，一般不手工配置；不需要 Broker 和模型网关的变量。详见[本机 Runner](./local-runner.md)。
+
+| 变量 | 必填 | 说明 |
+|---|---|---|
+| `SANDLANE_SANDBOX` | 否 | `broker`（默认）或 `native` |
+| `SANDLANE_NATIVE_WORKDIR` | 是 | 工作根目录（绝对路径） |
+| `SANDLANE_NATIVE_OWNER_TENANT` / `_MEMBER` | 是 | 本机所有者；只执行其 Run |
+| `SANDLANE_NATIVE_CODEX` / `SANDLANE_NATIVE_CLAUDE_CODE` | 至少一个 | 本机 CLI 绝对路径 |
+| `SANDLANE_NATIVE_DISABLED_MCP` | 否 | 追加停用的个人 MCP 名称（`purefect`、`purefect-client` 始终停用） |
+| `SANDLANE_NATIVE_CODEX_SANDBOX` | 否 | `read-only` / `workspace-write`（默认）/ `danger-full-access` |
+| `SANDLANE_TOOL_MCP_BIND` | 是 | 必须为 `127.0.0.1`（HTTP，不需要 TLS 变量） |
+
 ## Worker 到 Broker
 
 | 变量                                   | 必填 | 说明                                                   |

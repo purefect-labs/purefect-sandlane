@@ -40,6 +40,7 @@ Purefect 平台升级契约后：
 ## 语义要点
 
 - **领取幂等**：claim 失败（未拿到响应）时用同一 `claim_token` 重试，Engine 返回同一批作业；拿到响应后才换新凭证。
+- **执行位置**：租约 `run.placement`（缺省 `platform`）。`platform` 的 Run 必须带 `credentials.model_service`，只由容器沙箱 Worker 执行；`local` 的 Run 不带模型服务、必须带 `run.owner_member_id`，只由声明 `ownModel` 的本机 Runner 执行（见[本机 Runner](./local-runner.md)）。Worker 领到不匹配的 Run 时以 `FAILED`（`model_service_unsupported`）结算，不回退。
 - **Harness**：租约 `run.harness`（缺省 `codex`）选择 Driver 与 Broker 上的 CLI 镜像；`model_service.wire_api` 须与之匹配（`codex` / `qwen-code` / `opencode` ↔ `responses`，`claude-code` ↔ `anthropic-messages`，Purefect 插件校验，不匹配按无效租约结算）。本 Worker 无对应 Driver、Broker 无对应镜像，或 Driver 的协议与租约不符时，以 `FAILED`（`harness_unavailable`）结算，不重试。
 - **已开始**：沙箱分配成功（输入已交付）后用 `started: true` 上报一次。CLI 初始化（Codex 建线程；Claude Code 的 initialize 与推理强度控制请求）与上报并行，首个模型请求（Codex `turn/start`、Claude Code 首条用户消息）等 Engine 确认后才发送；未确认（取消、租约丢失、停机）则不开始回合。之前的失败不会执行任何东西。分配期间每 5 秒心跳续租；心跳收到 `cancel` 立即中止分配并以 `CANCELLED` 结算。
 - **事件**：上报 `assistant.message.delta` 与脱敏的 `runtime.item.*`，`offset` 为第一条事件的连续序号；收到 `ai_event_offset_gap` 按 `expected` 从内存中重发。文字增量合并后上报，答案上限 200000 字节（JSON 转义后 UTF-8），超出部分丢弃但 Run 照常结束（日志 `ANSWER_TRUNCATED`）；工具活动事件上限 1024 条，超出视为输出无效。

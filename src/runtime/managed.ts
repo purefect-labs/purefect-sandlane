@@ -52,28 +52,37 @@ export interface ManagedGatewayEndpoint {
   readonly tls: Pick<ServerOptions, "key" | "cert">;
 }
 
-/** Experimental 0.x composition. Business adapters are borrowed; only resources explicitly
- * listed in resources transfer ownership, on invocation (including startup failure).
- * No environment, process signal handlers, application plugins or personal CLI state are loaded. */
-export interface ManagedRuntimeOptions extends Omit<
+/** What the bundled compositions (managed Docker, native host) share: the control plane, lanes,
+ * the tool gateway's provider and observation hooks. Business adapters are borrowed; only
+ * resources explicitly listed in resources transfer ownership, on invocation (including startup
+ * failure). No environment, process signal handlers or application plugins are loaded. */
+export interface ComposedRuntimeOptions extends Omit<
   RuntimeOptions,
   "sandbox" | "credentials" | "lane"
 > {
-  /** Opt-in Codex rollout cache. Requires append-only control plane and compatible context. */
-  readonly nativeSessions?: boolean;
   readonly lane: Omit<RuntimeOptions["lane"], "admit" | "toolServer" | "enabledTools">;
-  readonly broker: { readonly socket: string; readonly token: string; readonly nodeId: string };
   readonly tools: {
     readonly provider: ToolProvider;
+    /** MCP server name of the tool gateway; the provider must be installed for the same one. */
     readonly serverId: string;
     readonly targetRef: string;
     readonly targetVersion: number;
     readonly enabled: readonly string[];
     readonly audit?: ToolAudit;
   };
+  readonly onTiming?: (runId: string, phase: string, elapsedMs: number) => void;
+  /** Optional metrics wrapper, e.g. a status recorder. It must preserve results and errors. */
+  readonly track?: <T>(gateway: "model" | "tool", work: () => Promise<T>) => Promise<T>;
+}
+
+/** Experimental 0.x composition of Docker sandboxes through the node's Broker, with the TLS model
+ * and tool gateways. No personal CLI state is loaded. */
+export interface ManagedRuntimeOptions extends ComposedRuntimeOptions {
+  /** Opt-in Codex rollout cache. Requires append-only control plane and compatible context. */
+  readonly nativeSessions?: boolean;
+  readonly broker: { readonly socket: string; readonly token: string; readonly nodeId: string };
   readonly harnesses?: readonly BuiltinHarnessId[];
   readonly reasoningEffort?: ReasoningEffort;
-  readonly onTiming?: (runId: string, phase: string, elapsedMs: number) => void;
   readonly gateways: {
     readonly model: ManagedGatewayEndpoint;
     readonly tool: ManagedGatewayEndpoint;
@@ -90,8 +99,6 @@ export interface ManagedRuntimeOptions extends Omit<
     readonly warmup?: Parameters<typeof defaultUpstreams>[1];
     readonly timing?: Parameters<typeof createModelServer>[4];
   };
-  /** Optional metrics wrapper, e.g. a status recorder. It must preserve results and errors. */
-  readonly track?: <T>(gateway: "model" | "tool", work: () => Promise<T>) => Promise<T>;
 }
 
 /** Builds the bundled Docker, Harness and TLS gateway implementations behind one small API.

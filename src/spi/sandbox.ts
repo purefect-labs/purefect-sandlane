@@ -26,6 +26,9 @@ export interface SandboxRequest {
   readonly nativeState?: NativeSnapshot;
   readonly nativeSession?: boolean;
   readonly tenantAccessId?: string;
+  /** Owner of a `local` Run (see Lease run.owner_member_id); an own-model sandbox runs only its
+   * configured owner's Runs. */
+  readonly ownerMemberId?: string;
   readonly allocationId: string;
   /** Harness ID from the lease: selects the Driver and the CLI image. */
   readonly harness: string;
@@ -97,7 +100,7 @@ export interface SandboxCapabilities {
   /** Whether an idle session (same conversation and member) is reused by the next Run. */
   readonly sessionReuse: boolean;
   /** The CLI runs with its own configured model account instead of the model gateway: such a
-   * sandbox takes exactly the leases without a model service, and no other sandbox takes those. */
+   * sandbox takes exactly the `placement: local` leases, and no other sandbox takes those. */
   readonly ownModel?: boolean;
   /** `stdio`: the CLI's standard streams (implemented). `http-port`: reserved for an in-sandbox
    * service reached through the provider, never through a network listener. */

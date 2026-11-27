@@ -460,6 +460,9 @@ function readApiDoc(docs: ApiDocs): PurefectTool {
 
 export interface PurefectDeploymentConfig {
   gateway: string;
+  /** MCP server name the tools are registered under; the tool gateway's deployment must use the
+   * same one (default PUREFECT_TOOL_SERVER; native Runs use PUREFECT_NATIVE_TOOL_SERVER). */
+  serverId?: string;
   targetRef: string;
   targetVersion: number;
   /** purefect-client's `apis/` directory (see apiDocsDirectory). */
@@ -474,7 +477,7 @@ export function installPurefectTools(
 ) {
   const tools = [purefectCall(), listApiDocs(config.docs), readApiDoc(config.docs), readSkill()];
   const adapter = new ManagedPurefectAdapter(config.gateway, tools, factory, {
-    serverId: PUREFECT_TOOL_SERVER,
+    serverId: config.serverId ?? PUREFECT_TOOL_SERVER,
     targetRef: config.targetRef,
     targetVersion: config.targetVersion
   });

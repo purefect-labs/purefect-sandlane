@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 /*
  * Copyright © 2024-2026 杭州熵闪科技(Hangzhou Sunshine Technology Corporation). All rights reserved. https://www.purefect.cn
  *
@@ -18,50 +19,33 @@
  * local-runner: a SandLane worker on its owner's own Mac that runs the owner's installed CLIs
  * (native sandbox) for Purefect Runs routed to this machine.
  *
- *   local-runner credential init       create the device credential (macOS keychain), print its hash
- *   local-runner credential hash       print the hash to register again
- *   local-runner run                   run in the foreground
- *   local-runner install | uninstall   run at login with launchd
+ *   sandlane-local-runner credential init [--client-id <id>] [--rotate]
+ *                                      create (or rotate) the device credential in the keychain and
+ *                                      print its hash to register
+ *   sandlane-local-runner credential hash   print the hash again
+ *   sandlane-local-runner run          run in the foreground
+ *   sandlane-local-runner install | uninstall   run at login with launchd (log: ~/.sandlane/logs)
+ *   sandlane-local-runner status       show the launchd job and the last log lines
  *
- * Configuration: ~/.sandlane/local-runner.json (or --config <file>), owner-only (0600):
- *   { "client_id", "engine_origin", "control_site", "control_tenant", "lanes": [...],
- *     "client_module", "workdir"?, "codex"?, "claude_code"?, "disabled_mcp"?, "tool_port"?,
- *     "concurrency"?, "status_port"?, "codex_sandbox"? }
- * The device credential never touches the disk or the command line of the worker; register its
- * hash, tenants and lanes (`local.<your member id>`) in the platform's Runner management.
+ * Configuration: ~/.sandlane/local-runner.json (or --config <file>), owner-only (0600); see
+ * docs/local-runner.md and examples/local-runner.json. The device credential stays in the
+ * keychain and this process's memory; register its hash in the platform's Runner management.
+ * The CLIs run directly on this Mac as you: this is your machine's trust domain, not a sandbox.
  */
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { localRunnerEnv, readLocalRunnerConfig } from "./local-runner-config.js";
 
 const KEYCHAIN_SERVICE = "sandlane-local-runner";
 const LABEL = "io.sandlane.local-runner";
 const HOME = os.homedir();
 const STATE = path.join(HOME, ".sandlane");
 const CLIENT_ID = /^[a-z][a-z0-9._-]{2,63}$/;
-const LANE = /^[a-z][a-z0-9._-]{0,63}$/;
-const MCP_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
-
-interface LocalRunnerConfig {
-  readonly client_id: string;
-  readonly engine_origin: string;
-  readonly control_site: string;
-  readonly control_tenant: string;
-  readonly lanes: readonly string[];
-  readonly client_module: string;
-  readonly workdir?: string;
-  readonly codex?: string;
-  readonly claude_code?: string;
-  readonly disabled_mcp?: readonly string[];
-  readonly tool_port?: number;
-  readonly concurrency?: number;
-  readonly status_port?: number;
-  readonly codex_sandbox?: string;
-}
 
 function option(name: string): string | undefined {
   const index = process.argv.indexOf(`--${name}`);
@@ -72,38 +56,7 @@ function configFile(): string {
   return path.resolve(option("config") ?? path.join(STATE, "local-runner.json"));
 }
 
-async function loadConfig(): Promise<LocalRunnerConfig> {
-  const file = configFile();
-  const info = statSync(file);
-  if (!info.isFile() || (info.mode & 0o077) !== 0 || info.uid !== process.getuid?.())
-    throw new Error(`${file} must be a regular file owned by you with mode 0600`);
-  const config = JSON.parse(await readFile(file, "utf8")) as LocalRunnerConfig;
-  const absolute = (value: unknown) => typeof value === "string" && path.isAbsolute(value);
-  const port = (value: unknown) =>
-    value === undefined || (Number.isInteger(value) && Number(value) > 0 && Number(value) < 65536);
-  if (
-    !CLIENT_ID.test(String(config.client_id)) ||
-    !/^https?:\/\/[^/?#]+$/.test(String(config.engine_origin)) ||
-    !config.control_site ||
-    !config.control_tenant ||
-    !Array.isArray(config.lanes) ||
-    !config.lanes.length ||
-    !config.lanes.every(lane => LANE.test(lane)) ||
-    !absolute(config.client_module) ||
-    (config.workdir !== undefined && !absolute(config.workdir)) ||
-    (config.codex !== undefined && !absolute(config.codex)) ||
-    (config.claude_code !== undefined && !absolute(config.claude_code)) ||
-    (config.codex === undefined && config.claude_code === undefined) ||
-    (config.disabled_mcp !== undefined &&
-      (!Array.isArray(config.disabled_mcp) || !config.disabled_mcp.every(n => MCP_NAME.test(n)))) ||
-    !port(config.tool_port) ||
-    !port(config.status_port) ||
-    (config.concurrency !== undefined &&
-      (!Number.isInteger(config.concurrency) || config.concurrency < 1 || config.concurrency > 4))
-  )
-    throw new Error(`Invalid ${file}; see "local-runner help"`);
-  return config;
-}
+const loadConfig = () => readLocalRunnerConfig(configFile());
 
 function keychain(args: string[]): string {
   return execFileSync("security", args, {
@@ -153,29 +106,19 @@ async function run(): Promise<void> {
   const workdir = config.workdir ?? path.join(HOME, "SandLane", "work");
   await mkdir(workdir, { recursive: true, mode: 0o700 });
   const env = process.env;
-  Object.assign(env, {
-    SANDLANE_SANDBOX: "native",
-    SANDLANE_RUNTIME_ID: `${config.client_id}.${os
+  const host =
+    os
       .hostname()
       .split(".")[0]!
       .toLowerCase()
-      .replace(/[^a-z0-9-]/g, "")}`.slice(0, 120),
-    SANDLANE_LANES: config.lanes.join(","),
-    SANDLANE_CONCURRENCY: String(config.concurrency ?? 1),
-    SANDLANE_TOOL_MCP_BIND: "127.0.0.1",
-    SANDLANE_TOOL_MCP_PORT: String(config.tool_port ?? 19446),
-    SANDLANE_NATIVE_WORKDIR: workdir,
-    ...(config.codex ? { SANDLANE_NATIVE_CODEX: config.codex } : {}),
-    ...(config.claude_code ? { SANDLANE_NATIVE_CLAUDE_CODE: config.claude_code } : {}),
-    ...(config.disabled_mcp ? { SANDLANE_NATIVE_DISABLED_MCP: config.disabled_mcp.join(",") } : {}),
-    ...(config.codex_sandbox ? { SANDLANE_NATIVE_CODEX_SANDBOX: config.codex_sandbox } : {}),
-    PUREFECT_ENGINE_ORIGIN: config.engine_origin,
-    PUREFECT_CONTROL_SITE: config.control_site,
-    PUREFECT_CONTROL_TENANT: config.control_tenant,
-    PUREFECT_SERVICE_PRINCIPAL: config.client_id,
-    PUREFECT_SERVICE_SECRET: secret,
-    PUREFECT_CLIENT_MODULE: config.client_module
-  });
+      .replace(/[^a-z0-9-]/g, "") || "host";
+  Object.assign(
+    env,
+    localRunnerEnv(config, secret, {
+      workdir,
+      runtimeId: `${config.client_id}.${host}`.slice(0, 120)
+    })
+  );
   if (config.status_port) {
     // The status panel always requires a token here; a fresh one per start, readable by its owner.
     const token = randomBytes(32).toString("base64url");
@@ -258,6 +201,25 @@ async function uninstall(): Promise<void> {
   process.stdout.write("local-runner uninstalled (credential and configuration kept).\n");
 }
 
+/** The launchd job state and the last log lines (codes and timings only; no credentials). */
+async function status(): Promise<void> {
+  let state = "not installed";
+  if (existsSync(plistPath()))
+    try {
+      const printed = execFileSync("launchctl", ["print", `gui/${process.getuid?.()}/${LABEL}`], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"]
+      });
+      state = /^\s*state = (.+)$/m.exec(printed)?.[1] ?? "loaded";
+    } catch {
+      state = "installed, not loaded";
+    }
+  process.stdout.write(`launchd: ${state}\nconfig: ${configFile()}\n`);
+  const log = path.join(STATE, "logs", "local-runner.log");
+  const lines = (await readFile(log, "utf8").catch(() => "")).trimEnd().split("\n").slice(-20);
+  process.stdout.write(lines.join("\n") ? `log (${log}):\n${lines.join("\n")}\n` : "log: empty\n");
+}
+
 async function main(): Promise<void> {
   if (process.platform !== "darwin") throw new Error("local-runner currently supports macOS only");
   const [command, sub] = process.argv.slice(2);
@@ -270,6 +232,8 @@ async function main(): Promise<void> {
       return install();
     case "uninstall":
       return uninstall();
+    case "status":
+      return status();
     default: {
       const self = await readFile(fileURLToPath(import.meta.url), "utf8").catch(() => "");
       const usage = /\/\*\*\n([\s\S]*?)\*\//.exec(self)?.[1]?.replace(/^ \* ?/gm, "") ?? "";

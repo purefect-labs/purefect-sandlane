@@ -847,11 +847,11 @@ test("a Harness this Worker cannot run settles as a definite harness_unavailable
   assert.equal(registry.size, 0);
 });
 
-test("own-model sandboxes take exactly the leases without a model service", async t => {
+test("own-model sandboxes take exactly the local leases, other Workers never do", async t => {
   const { state, control } = await fakeEngine(t);
   state.claimToken = "c".repeat(43);
   const registry = new RunCredentialRegistry();
-  const ownModel = lease();
+  const ownModel = lease({ run: { placement: "local", owner_member_id: "401" } });
   delete ownModel.credentials.model_service;
   const native = launcher => ({
     ...launcher,
@@ -871,7 +871,7 @@ test("own-model sandboxes take exactly the leases without a model service", asyn
     state.claimToken,
     new AbortController().signal
   );
-  // The own-model sandbox runs the matching lease; its CLI never gets the model gateway's key.
+  // The own-model sandbox runs the matching lease and is told its owner.
   const running = fakeLauncher(() =>
     fakeDriver(async driver => {
       driver.emitEvent("message.delta", { delta: "done" });
@@ -893,6 +893,7 @@ test("own-model sandboxes take exactly the leases without a model service", asyn
   );
   assert.equal(platform.requests.length + refusing.requests.length, 0);
   assert.equal(running.requests.length, 1);
+  assert.equal(running.requests[0].ownerMemberId, "401");
   assert.equal(registry.size, 0);
 });
 

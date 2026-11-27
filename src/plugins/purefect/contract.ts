@@ -267,11 +267,20 @@ export function parseLease(value: unknown, adjusted: LeaseAdjusted = () => {}): 
   const identity = object(run.identity);
   const input = object(run.input);
   const credentials = object(v.credentials);
-  // Absent for a Run placed on its owner's local runner: that CLI uses its own model account.
-  const model =
-    credentials.model_service === undefined || credentials.model_service === null
+  // A `local` Run runs on its owner's own machine with the owner's model account: it carries an
+  // owner and no model service; every other Run carries a model service.
+  const placement =
+    run.placement === undefined || run.placement === null
+      ? "platform"
+      : oneOf(run.placement, ["platform", "local"] as const);
+  const hasModel = credentials.model_service !== undefined && credentials.model_service !== null;
+  if (hasModel !== (placement === "platform")) invalid();
+  const model = hasModel ? object(credentials.model_service) : undefined;
+  const owner =
+    run.owner_member_id === undefined || run.owner_member_id === null
       ? undefined
-      : object(credentials.model_service);
+      : id(run.owner_member_id);
+  if (placement === "local" && !owner) invalid();
   if (run.execution_profile !== "sandbox") invalid();
   const harness =
     run.harness === undefined || run.harness === null ? DEFAULT_HARNESS : text(run.harness, 32);
@@ -343,6 +352,8 @@ export function parseLease(value: unknown, adjusted: LeaseAdjusted = () => {}): 
       conversation_id: id(run.conversation_id),
       ...(runNo !== undefined ? { run_no: runNo } : {}),
       execution_profile: "sandbox" as const,
+      ...(placement === "local" ? { placement } : {}),
+      ...(owner ? { owner_member_id: owner } : {}),
       harness,
       web_access: parseWebAccess(run.web_access),
       ...(tools ? { tools } : {}),

@@ -264,9 +264,16 @@ test("lease and sync parsing enforce the contract shape", () => {
   guided.run.input.instructions = { x: 1 };
   assert.throws(() => parseLease(guided), ControlPlaneError);
   assert.equal(parseLease(claude).credentials.model_service.wire_api, "anthropic-messages");
-  // A Run placed on its owner's own runner carries no model service: that CLI uses its own account.
+  // A Run placed on its owner's own machine carries an owner and no model service.
   const ownModel = structuredClone(raw);
   delete ownModel.credentials.model_service;
+  assert.throws(
+    () => parseLease(ownModel),
+    ControlPlaneError,
+    "a platform Run needs a model service"
+  );
+  ownModel.run.placement = "local";
+  ownModel.run.owner_member_id = "9";
   assert.equal(parseLease(ownModel).credentials.model_service, undefined);
   ownModel.credentials.model_service = null;
   assert.equal(parseLease(ownModel).credentials.model_service, undefined);
@@ -475,6 +482,46 @@ test("versioned contract artifact and Purefect parser accept the same canonical 
   invalidLease.job_id = 1;
   assert.equal(validateLease(invalidLease), false);
   assert.throws(() => parseLease(invalidLease), ControlPlaneError);
+
+  // The two placements: schema and parser agree on both forms and on every mixed one.
+  const local = structuredClone(lease);
+  local.run.placement = "local";
+  local.run.owner_member_id = "100";
+  delete local.credentials.model_service;
+  assert.equal(validateLease(local), true, JSON.stringify(validateLease.errors));
+  assert.equal(parseLease(local).run.placement, "local");
+  assert.equal(parseLease(local).run.owner_member_id, "100");
+  const explicitPlatform = structuredClone(lease);
+  explicitPlatform.run.placement = "platform";
+  assert.equal(validateLease(explicitPlatform), true);
+  assert.equal(parseLease(explicitPlatform).run.placement, undefined);
+  const mixed = [
+    // local with a model service, local without an owner, platform without a model service
+    (() => {
+      const v = structuredClone(local);
+      v.credentials.model_service = lease.credentials.model_service;
+      return v;
+    })(),
+    (() => {
+      const v = structuredClone(local);
+      delete v.run.owner_member_id;
+      return v;
+    })(),
+    (() => {
+      const v = structuredClone(lease);
+      delete v.credentials.model_service;
+      return v;
+    })(),
+    (() => {
+      const v = structuredClone(local);
+      v.run.placement = "cloud";
+      return v;
+    })()
+  ];
+  for (const payload of mixed) {
+    assert.equal(validateLease(payload), false, JSON.stringify(payload.run));
+    assert.throws(() => parseLease(payload), ControlPlaneError);
+  }
 
   const sync = JSON.parse(
     await readFile(
