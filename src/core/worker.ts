@@ -101,6 +101,10 @@ export interface LaneOptions {
 }
 
 const MAX_RUN_MS = 30 * 60_000;
+/** Keep a bounded window after the CLI stops for sandbox shutdown, final event sync and complete.
+ * Engine deadlines include this reserve; without it a turn that reaches its normal limit can
+ * lose its lease while reporting an otherwise valid terminal outcome. */
+const DEADLINE_SETTLEMENT_RESERVE_MS = 30_000;
 const DELTA_CHUNK = 4_000;
 const MAX_EVENTS_PER_SYNC = 200;
 /** Throttle between syncs; the Run's first event and its first text are exempt (first feedback). */
@@ -572,7 +576,10 @@ class RunExecution {
     this.secrets = secrets;
     this.reasoningEffort = secrets.model_service.reasoning_effort;
     this.leaseUntil = lease.lease_until;
-    this.expiresAt = Math.min(lease.deadline_at, Date.now() + MAX_RUN_MS - 5_000);
+    this.expiresAt = Math.min(
+      lease.deadline_at - DEADLINE_SETTLEMENT_RESERVE_MS,
+      Date.now() + MAX_RUN_MS - 5_000
+    );
     this.fields = Object.freeze({ job: lease.job_id, run: lease.run.run_id });
   }
 
