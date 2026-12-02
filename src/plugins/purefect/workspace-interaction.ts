@@ -28,6 +28,7 @@ import type { ConfirmOutcome, ConfirmRequest } from "../../spi/tool-provider.js"
 export const WORKSPACE_INTERACTION_PROTOCOL = "purefect-workspace-interaction/1";
 export const WORKSPACE_ACTION_PROTOCOL = "purefect-workspace-action/1";
 export const WORKSPACE_ACTION_TOOL = "workspace_action";
+const OPEN_VIEW_SCOPE = "open_view";
 /** Every operation of the protocol. Each turn offers those the browser declares in
  * `ui_context.operations` (itself limited by the Engine's `workspace-operations`). */
 export const ALL_INTERACTION_OPS: readonly string[] = Object.freeze([
@@ -313,6 +314,12 @@ export function validateActionArguments(value: unknown, ops: readonly string[]):
   }
 }
 
+const DETAIL_PAGE_ENTRY =
+  "To open a business record, use the source list's configured detail page code when known. " +
+  "If you only know the Domain, check its runtime metadata summary for the page member and use the full Domain::member reference. " +
+  "For example, if sales.OrderDomain lists detail_view [page] → sales.OrderDetail, open sales.OrderDomain::detail_view; the arrow names the underlying page definition. " +
+  "Pass the record ID as the string oid.";
+
 const OP_HELP: Readonly<Record<string, string>> = {
   open: "open: page (page code), oid?, mode? (view|edit), anchor?, values? (query values)",
   close: 'close: targets (target handles) or createdBy:"task"',
@@ -335,6 +342,7 @@ export function workspaceActionDescription(ops: readonly string[]): string {
     "call one at a time and read the receipt before the next step or answering.",
     `Operations this turn and their arguments:`,
     ...ops.map(op => `- ${OP_HELP[op]}`),
+    ...(ops.includes("open") ? [DETAIL_PAGE_ENTRY] : []),
     "row is {id} | {index} (1-based on the current page; needs the list revision)" +
       (ops.includes("focus") ? " | {match} (focus only)." : "."),
     "Use only target, revision, anchor and action values from the workspace context pages or receipts (describe without arguments lists every open page with its target); never use page codes as targets or invent them.",
@@ -472,7 +480,9 @@ export function interactionOps(context: Args | undefined): readonly string[] {
   )
     return [];
   const declared = context.operations;
-  return ALL_INTERACTION_OPS.filter(op => declared.includes(op));
+  return ALL_INTERACTION_OPS.filter(
+    op => declared.includes(op) && (context.interaction_scope !== OPEN_VIEW_SCOPE || op === "open")
+  );
 }
 
 /** Approval bridge operation: not a page operation, so the Engine relays it regardless of
@@ -529,8 +539,34 @@ export const CONFIRMATION: ClientConfirmation = Object.freeze({
 export const WORKSPACE_ACTIONS: ClientActionTool = Object.freeze({
   name: WORKSPACE_ACTION_TOOL,
   offer: (input: { readonly prompt: string; readonly promptFormat?: string }) => {
-    const ops = interactionOps(uiContextOf(input));
+    const context = uiContextOf(input);
+    const ops = interactionOps(context);
     if (!ops.length) return undefined;
+    if (context?.interaction_scope === OPEN_VIEW_SCOPE) {
+      const inputSchema = Object.freeze({
+        type: "object",
+        properties: {
+          op: { type: "string", enum: ["open"] },
+          page: PROPERTY_SCHEMAS.page,
+          oid: PROPERTY_SCHEMAS.oid,
+          mode: { type: "string", enum: ["view"] }
+        },
+        required: ["op", "page"],
+        additionalProperties: false
+      });
+      return Object.freeze({
+        description: `Open a page in view mode in the user's browser. ${DETAIL_PAGE_ENTRY} Report that the page opened only after a successful receipt.`,
+        inputSchema,
+        checkArguments: (value: unknown) => {
+          const error = validateActionArguments(value, ops);
+          if (error || !isObject(value)) return error ?? "arguments must be an object";
+          return Object.keys(value).every(key => Object.hasOwn(inputSchema.properties, key)) &&
+            (value.mode === undefined || value.mode === "view")
+            ? null
+            : "open in this turn only accepts page, oid and mode=view";
+        }
+      }) satisfies ClientActionOffer;
+    }
     return Object.freeze({
       description: workspaceActionDescription(ops),
       inputSchema: Object.freeze(workspaceActionSchema(ops)),
@@ -543,10 +579,13 @@ export const WORKSPACE_ACTIONS: ClientActionTool = Object.freeze({
   // The workbench claims the actions of every turn it submitted under the interaction protocol
   // (desktop or mobile, with or without page operations), so only such a turn can be asked.
   // Otherwise (e.g. an API submission) nothing is asked and calls that need approval do not run.
-  confirmation: (input: { readonly prompt: string; readonly promptFormat?: string }) =>
-    uiContextOf(input)?.workspace_action_protocol === WORKSPACE_INTERACTION_PROTOCOL
+  confirmation: (input: { readonly prompt: string; readonly promptFormat?: string }) => {
+    const context = uiContextOf(input);
+    return context?.workspace_action_protocol === WORKSPACE_INTERACTION_PROTOCOL &&
+      context.interaction_scope !== OPEN_VIEW_SCOPE
       ? CONFIRMATION
-      : undefined,
+      : undefined;
+  },
   // Only a conversation turn has someone at the browser. Background sources (a task the dispatch
   // service assigned, a todo, a schedule, a received mail) run with nobody online, whatever page
   // context their input may carry. No source (older Engines, unknown types): a conversation.
@@ -579,6 +618,11 @@ export function workspaceInstructions(
   options: { readonly toolOps: readonly string[]; readonly apiTool?: string }
 ): string | undefined {
   if (!context) return undefined;
+  if (context.interaction_scope === OPEN_VIEW_SCOPE) {
+    return options.toolOps.includes("open")
+      ? `Use ${WORKSPACE_ACTION_TOOL} with op=open, page, oid if needed, and mode=view. ${DETAIL_PAGE_ENTRY} Report success only after a succeeded receipt. If opening fails, report the receipt's reason and stop.`
+      : undefined;
+  }
   const links = linkOps(context);
   const tool = options.toolOps;
   if (!links.length && !tool.length) return undefined;
@@ -599,6 +643,7 @@ export function workspaceInstructions(
       ...(links.length === 1 ? ["Only opening pages is available on this client."] : []),
       "- A link is a command the client carries out (it may ask the user to tap). Write one only when the action should happen now; give optional suggestions as plain text. At most three per message, inline only, never in code blocks or as bare URLs.",
       `- Use only page codes and object IDs ${confirm}; never guess them.`,
+      `- ${DETAIL_PAGE_ENTRY}`,
       "- Add __mode=view or __mode=edit only to change the mode; other query parameters replace the page's parameters. Percent-encode path segments and values.",
       ...(context.navigation === 1 && context.surface !== "mobile"
         ? [
