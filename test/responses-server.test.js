@@ -51,6 +51,7 @@ test("Responses HTTPS derives separate runtime bindings from capabilities and re
     ["key", "cert"].map(name => readFile(path.join(root, `${name}.pem`)))
   );
   const calls = [];
+  const timings = [];
   const bindings = new Map(
     ["a", "b"].map(id => [
       id.repeat(43),
@@ -79,7 +80,8 @@ test("Responses HTTPS derives separate runtime bindings from capabilities and re
         };
       }
     },
-    async capability => bindings.get(capability) ?? null
+    async capability => bindings.get(capability) ?? null,
+    timing => timings.push(timing)
   );
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   t.after(() => {
@@ -131,6 +133,16 @@ test("Responses HTTPS derives separate runtime bindings from capabilities and re
     new Set(["allocation-a", "allocation-b"])
   );
   assert.notEqual(calls[0].callId, calls[1].callId);
+  const conversation = size => ({
+    model: "alias",
+    stream: true,
+    input: Array.from({ length: 6 }, () => ({ role: "user", content: "x".repeat(size) }))
+  });
+  assert.equal((await request(undefined, conversation(50_000))).status, 200);
+  assert.equal((await request(undefined, conversation(90_000))).status, 413);
+  const overflow = timings.find(entry => entry.error === "MODEL_REQUEST_TOO_LARGE");
+  assert.equal(overflow.requestLimitBytes, 512_000);
+  assert.ok(overflow.requestBytes > overflow.requestLimitBytes);
   assert.equal((await request("x".repeat(43))).status, 401);
   assert.equal(
     (await request(undefined, undefined, { origin: "https://browser.example" })).status,
@@ -150,5 +162,5 @@ test("Responses HTTPS derives separate runtime bindings from capabilities and re
   );
   bindings.get("a".repeat(43)).expiresAt = Date.now() - 1;
   assert.equal((await request()).status, 401);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
 });

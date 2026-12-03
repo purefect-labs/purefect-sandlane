@@ -23,6 +23,8 @@ import { narrowDomains, NO_WEB, type WebPolicy } from "./web-access.js";
 
 export type { ManagedResponsesRequest };
 
+export const RESPONSES_REQUEST_BYTES = 512_000;
+
 export class ResponsesRequestError extends Error {
   constructor() {
     super("MODEL_RESPONSES_REQUEST_INVALID");
@@ -253,7 +255,7 @@ export function parseResponsesRequest(
     const allowed = new Set(allowedFunctions);
     const web = webPolicy.access.mode !== "off";
     const encoded = JSON.stringify(value);
-    if (Buffer.byteLength(encoded) > (files ? FILE_REQUEST_BYTES : 256000))
+    if (Buffer.byteLength(encoded) > (files ? FILE_REQUEST_BYTES : RESPONSES_REQUEST_BYTES))
       throw new ResponsesRequestError();
     const request = object(JSON.parse(encoded));
     fields(request, [
