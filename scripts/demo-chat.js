@@ -149,7 +149,7 @@ try {
     reader.on("close", () => {
       stopping = true;
     });
-    for (let turn = 0; turn < 16 && !stopping; ) {
+    for (let turn = 0; turn < 16 && !stopping;) {
       let prompt;
       try {
         prompt = await reader.question("\n你 > ");

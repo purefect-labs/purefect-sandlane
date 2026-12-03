@@ -73,8 +73,7 @@ const MACRO_EXTENSIONS = new Set([
 ]);
 
 export type CheckedOutput =
-  | { readonly contentType: string; readonly data: Buffer }
-  | { readonly rejected: OutputRejection };
+  { readonly contentType: string; readonly data: Buffer } | { readonly rejected: OutputRejection };
 
 function startsWith(data: Buffer, ...bytes: (number | string)[]): boolean {
   return bytes.every((byte, index) =>

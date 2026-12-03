@@ -413,8 +413,7 @@ async function main(): Promise<void> {
       log("ADMISSION_MEMORY_UNKNOWN", { source: "/proc/meminfo" });
 
     let statusEndpoint:
-      | { server: ReturnType<typeof createStatusServer>; port: number; bind: string }
-      | undefined;
+      { server: ReturnType<typeof createStatusServer>; port: number; bind: string } | undefined;
     if (recorder && statusConfig) {
       const panel = new StatusPanel(
         recorder,
