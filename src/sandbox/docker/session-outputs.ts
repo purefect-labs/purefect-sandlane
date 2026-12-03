@@ -243,7 +243,7 @@ function octal(header: Buffer, offset: number, length: number): number {
 /** pax extended header records (`<length> <key>=<value>\n`): path and size only. */
 function paxRecords(data: Buffer): { path?: string; size?: number } {
   const result: { path?: string; size?: number } = {};
-  for (let offset = 0; offset < data.length; ) {
+  for (let offset = 0; offset < data.length;) {
     const space = data.indexOf(0x20, offset);
     if (space < 0) broken();
     const length = Number(data.subarray(offset, space).toString("latin1"));
@@ -274,7 +274,7 @@ function paxRecords(data: Buffer): { path?: string; size?: number } {
 export function parseArchive(archive: Buffer): ArchiveEntry[] {
   const entries: ArchiveEntry[] = [];
   let pending: { path?: string; size?: number } | undefined;
-  for (let offset = 0; ; ) {
+  for (let offset = 0; ;) {
     if (offset + BLOCK > archive.length) broken();
     const header = archive.subarray(offset, offset + BLOCK);
     if (header.every(byte => byte === 0)) return entries;

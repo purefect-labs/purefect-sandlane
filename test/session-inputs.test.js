@@ -37,7 +37,7 @@ const REF = { allocationId: "run-1-g1", tenantId: "7", runId: "1", generation: 1
 function readTar(parts) {
   const archive = Buffer.concat(parts);
   const entries = [];
-  for (let offset = 0; offset + 512 <= archive.length; ) {
+  for (let offset = 0; offset + 512 <= archive.length;) {
     const header = archive.subarray(offset, offset + 512);
     if (header.every(byte => byte === 0)) break;
     const text = (start, length) =>
