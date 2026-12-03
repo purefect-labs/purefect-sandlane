@@ -88,7 +88,7 @@ test('every Purefect tool is installed: one generic API call (may write), the re
   assert.doesNotMatch(call.description, /get_raw first/);
   assert.match(call.inputSchema.properties.api_code.description, /get_meta_summary/);
   assert.match(call.description, /list_api_docs then read_api_doc/);
-  assert.deepEqual(Object.keys(call.inputSchema.properties), ['api_code', 'params', 'site']);
+  assert.deepEqual(Object.keys(call.inputSchema.properties), ['api_code', 'params', 'metadata_edit', 'site']);
   assert.equal(apiDocsDirectory('/opt/purefect-client/lib/purefect_client.js'), '/opt/purefect-client/apis');
 });
 
@@ -138,6 +138,118 @@ test('purefect_call rejects overrides and malformed calls before any credential 
     await assert.rejects(f.invoke('purefect_call', args), /TOOL_CALL_REJECTED/, JSON.stringify(args).slice(0, 80));
   }
   assert.equal(f.reads.length, 0); assert.equal(f.requests.length, 0);
+});
+
+const REPLACE = 'pf.designer.meta.MetaManager::replace';
+const labelEdit = {
+  mode: 'preview', model_code: 'example.product', field_code: 'short_name',
+  label: 'demo简称', locale: 'zh_cn', update_default_name: true
+};
+const labelDefinition = () => ({
+  descriptors: {
+    _id: '9223372036854775807', _type: 'model', _code: 'example.product', _version: 103,
+    _cat_id: 1, _ns: 'example', _extends: ['example.base'], _modify_date: 'before'
+  },
+  schema: {
+    settings: [{ code: 'table', value: 'products' }],
+    attributes: [
+      { code: 'short_name', name: '简称', type: 'string' },
+      { code: 'active', name: 'Active', type: 'bool' },
+      { code: 'id', mt_source: 'example.base' }
+    ],
+    i18n: [{ code: 'short_name', zh_cn: '简称', en_us: 'Short name' }],
+    visualbutes: [{ code: 'short_name', render: 'text' }],
+    extra_group: [{ code: 'own' }, { code: 'inherited', mt_source: 'example.base' }]
+  }
+});
+
+test('field label edit previews and writes only the selected label using complete own schema', async t => {
+  let raw = labelDefinition();
+  const f = await fixture(t, (api, params) => {
+    if (api === REPLACE) {
+      assert.deepEqual(params.descriptors, raw.descriptors);
+      assert.deepEqual(params.schema.extra_group, [{ code: 'own' }]);
+      assert.deepEqual(params.schema.settings, raw.schema.settings);
+      assert.deepEqual(params.schema.visualbutes, raw.schema.visualbutes);
+      assert.deepEqual(params.schema.attributes, [
+        { code: 'short_name', name: 'demo简称', type: 'string' }, raw.schema.attributes[1]
+      ]);
+      assert.deepEqual(params.schema.i18n, [{ code: 'short_name', zh_cn: 'demo简称', en_us: 'Short name' }]);
+      raw = structuredClone(params);
+      raw.descriptors._version++;
+      raw.descriptors._modify_date = 'after';
+      raw.schema.attributes.push({ code: 'id', mt_source: 'example.base' });
+    }
+    return { success: true, data: structuredClone(raw) };
+  });
+  const invoke = edit => f.invoke('purefect_call', { api_code: REPLACE, metadata_edit: edit, site: 'site-b' });
+  const preview = await invoke(labelEdit);
+  assert.deepEqual(preview.changes, {
+    name: { before: '简称', after: 'demo简称' }, zh_cn: { before: '简称', after: 'demo简称' }
+  });
+  assert.equal(preview.status, 'preview');
+  assert.deepEqual(f.requests.map(call => call.api), [GET_RAW]);
+  const applied = await invoke({ ...labelEdit, mode: 'apply', expected_version: preview.version });
+  assert.equal(applied.status, 'verified');
+  assert.equal(applied.version, 104);
+  assert.equal((await invoke({ ...labelEdit, mode: 'apply', expected_version: 104 })).status, 'unchanged');
+  assert.deepEqual(f.requests.map(call => call.api), [GET_RAW, GET_RAW, REPLACE, GET_RAW, GET_RAW]);
+  assert.ok(f.requests.every(call => call.settings.loginSite === 'site-b'));
+});
+
+test('field label edit preserves replace approvals and rejects stale, inherited or oversized edits', async t => {
+  const raw = labelDefinition();
+  const f = await fixture(t, () => ({ success: true, data: structuredClone(raw) }));
+  const tool = f.installed.adapter.tools[0];
+  const invoke = (metadata_edit, extra) => f.invoke('purefect_call', { api_code: REPLACE, metadata_edit, ...extra });
+  const apply = { ...labelEdit, mode: 'apply', expected_version: 103 };
+  assert.equal(tool.confirmation({ api_code: REPLACE, metadata_edit: labelEdit }, [REPLACE]), undefined);
+  assert.equal(tool.confirmation({ api_code: REPLACE, metadata_edit: labelEdit }, [GET_RAW]).title, GET_RAW);
+  const confirmation = tool.confirmation({ api_code: REPLACE, metadata_edit: apply }, [REPLACE]);
+  assert.equal(confirmation.title, REPLACE);
+  assert.match(confirmation.summary, /field_code="short_name"/);
+  await assert.rejects(invoke({ ...apply, expected_version: undefined }), /TOOL_CALL_REJECTED/);
+  await assert.rejects(invoke(labelEdit, { api_code: GET_RAW }), /TOOL_CALL_REJECTED/);
+  await assert.rejects(invoke(labelEdit, { params: {} }), /TOOL_CALL_REJECTED/);
+  assert.equal((await invoke({ ...apply, expected_version: 102 })).status, 'version_conflict');
+  await assert.rejects(invoke({ ...apply, field_code: 'id' }), /META_EDIT_FIELD_NOT_OWN/);
+  raw.schema.i18n[0].mt_source = 'example.base';
+  await assert.rejects(invoke(apply), /META_EDIT_I18N_NOT_OWN/);
+  delete raw.schema.i18n[0].mt_source;
+  raw.schema.settings[0].value = 'x'.repeat(32_000);
+  await assert.rejects(invoke(apply), /REQUEST_TOO_LARGE/);
+  assert.ok(f.requests.every(call => call.api === GET_RAW));
+});
+
+test('field label edit reports a committed write with failed readback and does not replay', async t => {
+  let wrote = false;
+  const f = await fixture(t, api => {
+    if (api === REPLACE && !wrote) {
+      wrote = true;
+      return { success: true };
+    }
+    if (wrote) throw new Error('MANAGED_TIMEOUT');
+    return { success: true, data: labelDefinition() };
+  });
+  const edit = { ...labelEdit, mode: 'apply', expected_version: 103 };
+  const result = await f.invoke('purefect_call', { api_code: REPLACE, metadata_edit: edit });
+  assert.equal(result.status, 'written_unverified');
+  assert.deepEqual(f.requests.map(call => call.api), [GET_RAW, REPLACE, GET_RAW]);
+});
+
+test('field label edit surfaces platform write refusal without rereading or retrying', async t => {
+  const f = await fixture(t, api => {
+    if (api === REPLACE) {
+      const error = new Error('MANAGED_API_FAILED');
+      error.platformFault = 'ACCESS_FORBIDDEN_SYS_DEV';
+      throw error;
+    }
+    return { success: true, data: labelDefinition() };
+  });
+  const edit = { ...labelEdit, mode: 'apply', expected_version: 103 };
+  await assert.rejects(f.invoke('purefect_call', { api_code: REPLACE, metadata_edit: edit }),
+    error => error.code === 'PLATFORM_API_FAILED' && error.reason === 'ACCESS_FORBIDDEN_SYS_DEV');
+  assert.deepEqual(f.requests.map(call => call.api), [GET_RAW, REPLACE]);
 });
 
 test('platform failures reach the model as codes: definite refusals FAILED, transport UNKNOWN', async t => {

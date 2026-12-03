@@ -33,6 +33,7 @@ test("managed Codex settings use Responses, per-Run env capabilities and no retr
     output = codexManagedConfig(input);
   assert.deepEqual(Object.keys(output.env).sort(), ["SANDLANE_MODEL_CAPABILITY", "SANDLANE_TOOL_CAPABILITY"]);
   assert.ok(output.args.includes('model_providers.sandlane.wire_api="responses"'));
+  assert.ok(output.args.includes("tool_output_token_limit=8000"));
   assert.ok(output.args.includes("model_providers.sandlane.request_max_retries=0"));
   assert.ok(output.args.includes("model_providers.sandlane.stream_max_retries=0"));
   assert.ok(output.args.includes("mcp_servers.tools.required=true"));

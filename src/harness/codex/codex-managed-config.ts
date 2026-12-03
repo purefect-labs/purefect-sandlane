@@ -77,6 +77,7 @@ export function codexManagedConfig(config: CodexManagedConfig): HarnessLaunch {
     const settings: Record<string, unknown> = {
       model: config.modelAlias,
       model_provider: PROVIDER,
+      tool_output_token_limit: 8000,
       // Business operations go through the authorized MCP only. Web search is the provider's
       // own tool (`{type:"web_search", external_web_access:true}`; "cached" would send false
       // and use the provider's index only): the model gateway keeps, narrows or removes it per
