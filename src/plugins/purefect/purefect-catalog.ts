@@ -26,13 +26,6 @@ import {
   type ManagedPurefectClientFactory,
   type PurefectTool
 } from "./purefect-adapter.js";
-import {
-  META_GET_RAW,
-  META_REPLACE,
-  MODEL_FIELD_LABEL_EDIT_SCHEMA,
-  editModelFieldLabel,
-  validateModelFieldLabelEdit
-} from "./model-field-label-edit.js";
 
 /** Tool provider server ID; also the MCP server name, so the model sees `mcp__purefect...`. */
 export const PUREFECT_TOOL_SERVER = "purefect";
@@ -77,35 +70,20 @@ function keys(params: Readonly<Record<string, unknown>>, allowed: readonly strin
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value);
 
-/** MetaManager raw edits run the canonical get_raw / replace inside the platform, so confirm patterns
- * written for those services keep covering the new entries. */
-const RAW_EDIT_EQUIVALENTS: ReadonlyMap<string, readonly string[]> = new Map([
-  ["apply_raw_edit", ["replace", "update", "get_raw"]],
-  ["preview_raw_edit", ["get_raw"]]
-]);
-const META_MANAGER = "pf.designer.meta.MetaManager";
-
 /**
  * Whether a call needs the user's approval under one confirm pattern. A nested call
  * (Domain::member::service) reaches the same service as ChildDomain::service, and the Worker cannot
  * resolve which Domain that is, so it is matched conservatively: besides the code as called, the
  * pattern's service part is compared with the call's service name (`pf.x.MailManager::delete`
- * also covers `pf.basis.user.UserDomain::mail::delete`). A raw edit on any Domain also matches the
- * patterns of its equivalent MetaManager services. Over-asking is preferred to a bypass.
+ * also covers `pf.basis.user.UserDomain::mail::delete`). Over-asking is preferred to a bypass.
+ * Which services are equivalent for approval is the control plane's knowledge: it lists them in
+ * `run.confirm_api_codes`, and this match stays generic.
  */
 export function requiresConfirmation(code: string, pattern: string): boolean {
   if (matchesApiCode(code, pattern)) return true;
   const segments = code.split("::");
-  const service = segments[segments.length - 1]!;
-  const domain = segments.slice(0, -1).join("::");
-  for (const equivalent of RAW_EDIT_EQUIVALENTS.get(service) ?? []) {
-    if (
-      requiresConfirmation(`${domain}::${equivalent}`, pattern) ||
-      matchesApiCode(`${META_MANAGER}::${equivalent}`, pattern)
-    )
-      return true;
-  }
   if (segments.length < 3) return false;
+  const service = segments[segments.length - 1]!;
   const at = pattern.lastIndexOf("::");
   return at >= 0 && matchesApiCode(service, pattern.slice(at + 2));
 }
@@ -181,9 +159,7 @@ const callDescription = [
   "developers and needs designer permission: its get_raw/get_raw_summary are design-time APIs for",
   "changing metadata; do not use them just to read. For metadata development, start with",
   'read_api_doc({ path: "development/README.md" }).',
-  "For updates, prefer MetaManager::preview_raw_edit then apply_raw_edit when available.",
-  "Read development/raw-meta-edit.md for changes and the preview version.",
-  "If unavailable, model field labels can use metadata_edit (development/model-field-label.md).",
+  "For updates, prefer MetaManager::preview_raw_edit then apply_raw_edit (development/raw-meta-edit.md).",
   "For full replacement, read apis/meta/replace.md (full-replace rules; violations cause data loss).",
   "Before the first MetaManager::create, plan namespace and catalog (apis/meta/namespace-and-catalog.md):",
   "follow the module's existing catalog (load_cat), split by audience into authorization packages",
@@ -226,14 +202,12 @@ function purefectCall(): PurefectTool {
         api_code: {
           type: "string",
           maxLength: 256,
-          description:
-            'API code, e.g. "pf.basis.meta.BaseMetaDomain::get_meta_summary" or "blis.md.product::search"'
+          description: 'API code, e.g. "pf.basis.meta.BaseMetaDomain::get_meta_summary"'
         },
         params: {
           type: "object",
           description: "Request body as a JSON object. Omit or pass {} if no parameters needed."
         },
-        metadata_edit: MODEL_FIELD_LABEL_EDIT_SCHEMA,
         site: {
           type: "string",
           maxLength: 128,
@@ -247,14 +221,10 @@ function purefectCall(): PurefectTool {
     validateParams(params) {
       if (
         !isPlainObject(params) ||
-        Object.keys(params).some(
-          key => !["api_code", "params", "site", "metadata_edit"].includes(key)
-        )
+        Object.keys(params).some(key => !["api_code", "params", "site"].includes(key))
       )
-        invalid(
-          "arguments are api_code, params (object) and optional site, or metadata_edit instead of params"
-        );
-      const { api_code: code, params: body, site, metadata_edit: edit } = params;
+        invalid("arguments are api_code, params (object) and optional site");
+      const { api_code: code, params: body, site } = params;
       if (typeof code !== "string" || code.length > 256 || !API_CODE.test(code))
         invalid("api_code must look like Domain::service or Domain::member::service");
       if (body !== undefined && !isPlainObject(body)) invalid("params must be a JSON object");
@@ -262,39 +232,16 @@ function purefectCall(): PurefectTool {
         invalid(`params must be at most ${PARAMS_LIMIT} bytes as JSON`);
       if (site !== undefined && (typeof site !== "string" || !SITE.test(site)))
         invalid("site must be a site code");
-      if (edit !== undefined) {
-        if (code !== META_REPLACE || body !== undefined)
-          invalid("metadata_edit requires MetaManager::replace and cannot be combined with params");
-        validateModelFieldLabelEdit(edit);
-      }
     },
-    summarize(params) {
-      const edit = params.metadata_edit;
-      if (isPlainObject(edit) && edit.mode === "preview") return { api_code: META_GET_RAW };
-      return typeof params.api_code === "string" ? { api_code: params.api_code } : {};
-    },
+    summarize: params => (typeof params.api_code === "string" ? { api_code: params.api_code } : {}),
     // Approval bridge: an API code that matches the Run's confirm_api_codes waits for the user.
     confirmation(params, patterns): ConfirmPrompt | undefined {
-      const edit = params.metadata_edit;
-      if (isPlainObject(edit)) {
-        const apis = edit.mode === "preview" ? [META_GET_RAW] : [META_REPLACE, META_GET_RAW];
-        if (!apis.some(api => patterns.some(pattern => requiresConfirmation(api, pattern))))
-          return undefined;
-        return {
-          title: apis[0]!,
-          summary: callSummary({ api_code: apis[0], site: params.site, params: edit })
-        };
-      }
       const code = String(params.api_code);
       if (!patterns.some(pattern => requiresConfirmation(code, pattern))) return undefined;
       return { title: clip(code, 199), summary: callSummary(params) };
     },
-    async call(params, client, signal) {
+    async call(params, client) {
       const site = typeof params.site === "string" ? params.site : undefined;
-      if (params.metadata_edit !== undefined) {
-        validateModelFieldLabelEdit(params.metadata_edit);
-        return editModelFieldLabel(params.metadata_edit, client(site), signal, PARAMS_LIMIT);
-      }
       return client(site).request(String(params.api_code), params.params ?? {});
     }
   };

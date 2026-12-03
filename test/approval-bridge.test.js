@@ -233,35 +233,16 @@ test("nested calls cannot bypass an exact confirm pattern through another Domain
   assert.equal(bridge.asked.length, 1);
 });
 
-test("raw edit retains legacy replace and read approval patterns", () => {
+test("approval equivalences come from the control plane; the Worker match stays generic", () => {
   const manager = "pf.designer.meta.MetaManager::";
-  for (const pattern of [
-    manager + "replace",
-    manager + "update",
-    "*::repl*",
-    manager + "get_raw"
-  ]) {
-    assert.equal(requiresConfirmation(manager + "apply_raw_edit", pattern), true);
-  }
-  assert.equal(requiresConfirmation(manager + "preview_raw_edit", manager + "get_raw"), true);
-  assert.equal(requiresConfirmation(manager + "preview_raw_edit", manager + "replace"), false);
-  assert.equal(requiresConfirmation(manager + "apply_raw_edit", "other::delete"), false);
-  // A child Domain or a nested member reaching the same service stays covered.
-  for (const code of ["pf.x.ChildMetaManager::apply_raw_edit", "pf.x.Host::meta::apply_raw_edit"]) {
-    assert.equal(requiresConfirmation(code, manager + "replace"), true);
-    assert.equal(requiresConfirmation(code, "*::get_raw"), true);
-  }
+  // The Worker knows no service equivalences: a replace rule alone does not cover another service.
+  assert.equal(requiresConfirmation(manager + "apply_raw_edit", manager + "replace"), false);
+  // The Engine lists the equivalent codes in confirm_api_codes; they match like any other pattern,
+  // nested members included.
+  assert.equal(requiresConfirmation(manager + "apply_raw_edit", manager + "apply_raw_edit"), true);
   assert.equal(
-    requiresConfirmation("pf.x.ChildMetaManager::apply_raw_edit", "pf.x.ChildMetaManager::update"),
+    requiresConfirmation("pf.x.Host::meta::apply_raw_edit", manager + "apply_raw_edit"),
     true
-  );
-  assert.equal(
-    requiresConfirmation("pf.x.Host::meta::preview_raw_edit", manager + "get_raw"),
-    true
-  );
-  assert.equal(
-    requiresConfirmation("pf.x.Host::meta::preview_raw_edit", manager + "replace"),
-    false
   );
 });
 

@@ -36,15 +36,8 @@ managed 模式的 purefect-client 不透出平台 fault 码，所以模型只能
 
 受管 Codex 的工具输出预算为 8000 tokens，作用于发往模型的工具内容。MCP 的 64 KB 结果上限仍单独生效。
 
-元数据局部修改优先用平台的 `MetaManager::preview_raw_edit` 预览、`apply_raw_edit` 提交（契约见
-`read_api_doc({path:"development/raw-meta-edit.md"})`）。审批沿用旧规则：`apply_raw_edit` 命中为 `get_raw`、
-`replace`、`update` 配置的确认模式，`preview_raw_edit` 命中为 `get_raw` 配置的；子 Domain 与嵌套成员调用同样匹配。
-
-平台未开通 raw edit 时，模型自有字段的显示名可用 `purefect_call` 的 `metadata_edit` 模式：`api_code` 设置为
-`pf.designer.meta.MetaManager::replace`，传 `metadata_edit`，省略 `params`。`preview` 返回字段差异和版本，
-`apply` 使用该版本作为 `expected_version`。Worker 在同一租户与站点执行完整 `get_raw`、`replace` 和写后回读，
-沿用原 API 的权限和适用的确认策略。仅支持 Model 自有字段，完整下游写入体仍限 32,000 字节。接口参数和返回示例见
-`read_api_doc({path:"development/model-field-label.md"})`。
+元数据局部修改用平台的 `MetaManager::preview_raw_edit` 预览、`apply_raw_edit` 提交，经普通 `purefect_call`
+调用（契约见 `read_api_doc({path:"development/raw-meta-edit.md"})`）；Worker 不实现任何元数据编辑流程。
 
 ## 页面动作（workspace_action）
 
@@ -87,6 +80,9 @@ dynamic tool 路径已删除（Codex Driver 不再声明 `experimentalApi`、不
   除按调用原样比较外，还用模式中最后一个 `::` 之后的服务名比较调用的服务名，例如 `pf.x.MailManager::delete` 同样拦住
   `pf.basis.user.UserDomain::mail::delete`。宁可多问也不能被绕过。仍无法识别的别名：Domain 以**不同的成员名**引用同一服务
   （例如 `UserDomain::fetchMyPermissionList` → `sys.auth.getAcl`），需要把调用者实际使用的编码也写进清单。
+- **等价接口由 Engine 补齐**：哪些接口在审批上等价是平台知识，Worker 不认识。Engine 冻结和下发清单时补齐：命中
+  `MetaManager` 的 `replace`、`update` 或 `get_raw` 的规则追加 `apply_raw_edit`，命中 `get_raw` 的追加
+  `preview_raw_edit`；下发时再补一次，升级前已排队的 Run 同样生效。补齐结果计入 200 项上限。
 - **等待不占并发名额**：等待用户确认期间，该调用让出工具网关的全局并发名额，同一 Run 或其他 Run 的调用照常执行；
   允许后恢复执行（等待中的调用数以同时等待确认的 Run 数为上限）。
 - **何时问**：工具网关在保留调用、校验参数之后、读取执行人令牌之前询问。未获允许时不读令牌、不派发、不调用平台；
