@@ -15,6 +15,7 @@
  */
 import http from "node:http";
 import type { Duplex } from "node:stream";
+import { MAX_RUN_MS } from "../../common/run-limits.js";
 import { parseRef, type AllocationRef } from "./contracts.js";
 import type { DockerAttachChannel } from "./docker-attach.js";
 
@@ -36,7 +37,7 @@ export function openBrokerChannel(
     token.length < 32 ||
     !Number.isSafeInteger(expiresAt) ||
     expiresAt <= Date.now() ||
-    expiresAt > Date.now() + 30 * 60000
+    expiresAt > Date.now() + MAX_RUN_MS
   )
     return Promise.reject(new Error("BROKER_CHANNEL_CONFIGURATION"));
   return new Promise((resolve, reject) => {

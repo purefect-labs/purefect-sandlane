@@ -801,3 +801,19 @@ test("container resources follow the configured workspace size and per-harness m
   ])
     assert.throws(() => new SandboxBroker(engine, { ...config, ...change }));
 });
+
+test("Broker channel accepts any deadline within the shared Run bound, so hour-long task Runs can attach", async () => {
+  const ref = { allocationId: "a1", tenantId: "t1", runId: "r1", generation: 1 };
+  const signal = new AbortController().signal;
+  const socket = path.join(os.tmpdir(), `sandlane-no-broker-${process.pid}.sock`);
+  // Past the bound: refused before any connection.
+  await assert.rejects(
+    openBrokerChannel(socket, "x".repeat(43), ref, Date.now() + MAX_RUN_MS + 60_000, signal),
+    { message: "BROKER_CHANNEL_CONFIGURATION" }
+  );
+  // An hour away: the configuration passes and only the (absent) socket fails.
+  await assert.rejects(
+    openBrokerChannel(socket, "x".repeat(43), ref, Date.now() + 60 * 60_000, signal),
+    error => error.message !== "BROKER_CHANNEL_CONFIGURATION"
+  );
+});
