@@ -762,16 +762,17 @@ test("schedule_self: an employee conversation offers propose_task for scheduled 
     );
 
   const now = { assignee_member_id: "21", title: "出日报" };
-  assert.match(proposeArguments(now, [], self).problem, /only scheduled or recurring work/);
+  assert.match(proposeArguments(now, [self], true).problem, /only scheduled or recurring work/);
   assert.match(
-    proposeArguments({ ...now, trigger_type: "mail", mail_senders: ["a@b.com"] }, [], self).problem,
+    proposeArguments({ ...now, trigger_type: "mail", mail_senders: ["a@b.com"] }, [self], true)
+      .problem,
     /only scheduled or recurring work/
   );
   assert.match(
     proposeArguments(
       { ...now, assignee_member_id: "22", trigger_type: "once", run_at: "2030-01-02 09:00" },
-      [],
-      self
+      [self],
+      true
     ).problem,
     /21/
   );
@@ -781,9 +782,14 @@ test("schedule_self: an employee conversation offers propose_task for scheduled 
     repeat_rule: "weekdays",
     time_of_day: "09:00"
   };
-  assert.ok("args" in proposeArguments(scheduled, [], self));
-  // With mentions as well (an assistant conversation) the mentioned members keep their full use.
-  assert.ok("args" in proposeArguments({ assignee_member_id: "12", title: "x" }, MENTIONS, self));
+  assert.ok("args" in proposeArguments(scheduled, [self], true));
+  // With mentions (an assistant conversation) schedule_self takes no part.
+  const delegating = tools[0].offer(
+    parseLease(
+      rawLease({ source: { type: "conversation" } }, { mentions: MENTIONS, schedule_self: self })
+    )
+  );
+  assert.deepEqual(delegating.inputSchema.properties.assignee_member_id.enum, ["11", "12"]);
 
   const result = await offer.call(scheduled, {
     proof: { job_id: "1", generation: 2, claim_token: "c".repeat(32) },

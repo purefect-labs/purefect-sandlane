@@ -295,7 +295,7 @@
       "allOf": [{ "$ref": "#/$defs/proof" }],
       "type": "object",
       "required": ["request_id", "assignee_member_id", "title"],
-      "description": "propose_task：对话 Run 执行中提议一项任务。负责人必须在 run.input.mentions 中，或是员工对话的 run.input.schedule_self（此时必须带 trigger_type once / recurring，其余提议报 ai_run_operation_forbidden）；是数字员工时以发起人身份立即建任务并派单，是真人时在会话里生成待用户确认的建议卡片（task.proposed）。带 trigger_type 时是定时 / 周期任务或收到邮件触发：不论派给谁都只生成建议卡片（kind=plan），用户确认后建计划。trigger_type=mail 时 mail_senders 必填（真人计划也一样），不能带时间规则字段与 due_at；执行方式由平台固定为先确认再执行，请求里带 mail_mode、mode 或 event_config 一律报 task_plan_invalid。同一 request_id 重发返回同一结果",
+      "description": "propose_task：对话 Run 执行中提议一项任务。负责人必须在 run.input.mentions 中，或是员工对话的 run.input.schedule_self（此时必须带 trigger_type once / recurring，否则报 ai_propose_unavailable）；是数字员工时以发起人身份立即建任务并派单，是真人时在会话里生成待用户确认的建议卡片（task.proposed）。带 trigger_type 时是定时 / 周期任务或收到邮件触发：不论派给谁都只生成建议卡片（kind=plan），用户确认后建计划。trigger_type=mail 时 mail_senders 必填（真人计划也一样），不能带时间规则字段与 due_at；执行方式由平台固定为先确认再执行，请求里带 mail_mode、mode 或 event_config 一律报 task_plan_invalid。同一 request_id 重发返回同一结果",
       "properties": {
         "request_id": { "$ref": "#/$defs/identifier" },
         "assignee_member_id": { "$ref": "#/$defs/id" },
