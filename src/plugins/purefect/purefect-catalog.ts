@@ -77,24 +77,41 @@ function keys(params: Readonly<Record<string, unknown>>, allowed: readonly strin
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value);
 
-/** Whether `code` matches one confirm pattern: the whole code, case-sensitive, `*` matching any
- * run of characters (e.g. `*::delete`, `pf.designer.meta.MetaManager::*`). */
+/** MetaManager raw edits run the canonical get_raw / replace inside the platform, so confirm patterns
+ * written for those services keep covering the new entries. */
+const RAW_EDIT_EQUIVALENTS: ReadonlyMap<string, readonly string[]> = new Map([
+  ["apply_raw_edit", ["replace", "update", "get_raw"]],
+  ["preview_raw_edit", ["get_raw"]]
+]);
+const META_MANAGER = "pf.designer.meta.MetaManager";
+
 /**
  * Whether a call needs the user's approval under one confirm pattern. A nested call
  * (Domain::member::service) reaches the same service as ChildDomain::service, and the Worker cannot
  * resolve which Domain that is, so it is matched conservatively: besides the code as called, the
  * pattern's service part is compared with the call's service name (`pf.x.MailManager::delete`
- * also covers `pf.basis.user.UserDomain::mail::delete`). Over-asking is preferred to a bypass.
+ * also covers `pf.basis.user.UserDomain::mail::delete`). A raw edit on any Domain also matches the
+ * patterns of its equivalent MetaManager services. Over-asking is preferred to a bypass.
  */
 export function requiresConfirmation(code: string, pattern: string): boolean {
   if (matchesApiCode(code, pattern)) return true;
   const segments = code.split("::");
-  if (segments.length < 3) return false;
   const service = segments[segments.length - 1]!;
+  const domain = segments.slice(0, -1).join("::");
+  for (const equivalent of RAW_EDIT_EQUIVALENTS.get(service) ?? []) {
+    if (
+      requiresConfirmation(`${domain}::${equivalent}`, pattern) ||
+      matchesApiCode(`${META_MANAGER}::${equivalent}`, pattern)
+    )
+      return true;
+  }
+  if (segments.length < 3) return false;
   const at = pattern.lastIndexOf("::");
   return at >= 0 && matchesApiCode(service, pattern.slice(at + 2));
 }
 
+/** Whether `code` matches one confirm pattern: the whole code, case-sensitive, `*` matching any
+ * run of characters (e.g. `*::delete`, `pf.designer.meta.MetaManager::*`). */
 export function matchesApiCode(code: string, pattern: string): boolean {
   const parts = pattern.split("*");
   if (parts.length === 1) return code === pattern;
@@ -163,11 +180,11 @@ const callDescription = [
   "larger) only for details the summary lacks. pf.designer.meta.MetaManager extends BaseMetaDomain for",
   "developers and needs designer permission: its get_raw/get_raw_summary are design-time APIs for",
   "changing metadata; do not use them just to read. For metadata development, start with",
-  'read_api_doc({ path: "development/README.md" }). Before any MetaManager::replace or create,',
-  "read apis/meta/replace.md (full-replace rules; violations cause data loss).",
-  "For an existing model field display label, use MetaManager::replace with metadata_edit instead of params.",
-  'Start with mode="preview", then use mode="apply" with the returned version as expected_version.',
-  'Field label edit contract: read_api_doc({ path: "development/model-field-label.md" }).',
+  'read_api_doc({ path: "development/README.md" }).',
+  "For updates, prefer MetaManager::preview_raw_edit then apply_raw_edit when available.",
+  "Read development/raw-meta-edit.md for changes and the preview version.",
+  "If unavailable, model field labels can use metadata_edit (development/model-field-label.md).",
+  "For full replacement, read apis/meta/replace.md (full-replace rules; violations cause data loss).",
   "Before the first MetaManager::create, plan namespace and catalog (apis/meta/namespace-and-catalog.md):",
   "follow the module's existing catalog (load_cat), split by audience into authorization packages",
   "(<module>.<user-facing> / .admin / .worker / .data), one feature = one sub-package + sub-catalog; never dump flat.",

@@ -233,6 +233,38 @@ test("nested calls cannot bypass an exact confirm pattern through another Domain
   assert.equal(bridge.asked.length, 1);
 });
 
+test("raw edit retains legacy replace and read approval patterns", () => {
+  const manager = "pf.designer.meta.MetaManager::";
+  for (const pattern of [
+    manager + "replace",
+    manager + "update",
+    "*::repl*",
+    manager + "get_raw"
+  ]) {
+    assert.equal(requiresConfirmation(manager + "apply_raw_edit", pattern), true);
+  }
+  assert.equal(requiresConfirmation(manager + "preview_raw_edit", manager + "get_raw"), true);
+  assert.equal(requiresConfirmation(manager + "preview_raw_edit", manager + "replace"), false);
+  assert.equal(requiresConfirmation(manager + "apply_raw_edit", "other::delete"), false);
+  // A child Domain or a nested member reaching the same service stays covered.
+  for (const code of ["pf.x.ChildMetaManager::apply_raw_edit", "pf.x.Host::meta::apply_raw_edit"]) {
+    assert.equal(requiresConfirmation(code, manager + "replace"), true);
+    assert.equal(requiresConfirmation(code, "*::get_raw"), true);
+  }
+  assert.equal(
+    requiresConfirmation("pf.x.ChildMetaManager::apply_raw_edit", "pf.x.ChildMetaManager::update"),
+    true
+  );
+  assert.equal(
+    requiresConfirmation("pf.x.Host::meta::preview_raw_edit", manager + "get_raw"),
+    true
+  );
+  assert.equal(
+    requiresConfirmation("pf.x.Host::meta::preview_raw_edit", manager + "replace"),
+    false
+  );
+});
+
 test("a provider that cannot describe the call it wants confirmed makes it unavailable", async () => {
   for (const prompt of [
     () => {

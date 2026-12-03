@@ -20,6 +20,10 @@ upgrading.
 - Lease `run.placement` (`platform` | `local`) and `run.owner_member_id`; `credentials.model_service`
   is required exactly for `platform` Runs. Workers run only the placement their sandbox supports.
 - A shared Run execution bound (`MAX_RUN_MS`, 4 hours) used by the Worker, Harness drivers and Broker.
+- `purefect_call` `metadata_edit`: bounded preview/apply of a Model's own field display label over
+  `MetaManager::replace`, with full `get_raw`, version check and readback, never replaying a write.
+- `MetaManager::preview_raw_edit` / `apply_raw_edit` keep the confirm patterns written for
+  `get_raw`, `replace` and `update`, including child Domain and nested member calls.
 
 - Opt-in native conversation reuse for Codex 0.154.0, Claude Code 2.1.301, Qwen Code 0.26.3,
   and OpenCode 1.19.5, with bounded Worker-local state, fresh per-Run processes and credentials,
@@ -29,6 +33,13 @@ upgrading.
 - An isolated Docker validation probe for native resume, tool history, configuration overrides,
   and Codex compaction through the SandLane model gateway (`npm run native:check`), plus fixture-backed
   two-process resume validation for Claude Code, Qwen Code, and OpenCode.
+
+### Changed
+
+- The model gateway's Responses request ceiling is 512,000 bytes (was 256,000), shared by the HTTP
+  route and the request parser; early 413 and invalid-JSON rejections now emit a timing event with
+  the observed bytes and limit.
+- Managed Codex caps tool output sent to the model at 8000 tokens (`tool_output_token_limit`).
 
 ## [0.1.1] - 2026-10-29
 
