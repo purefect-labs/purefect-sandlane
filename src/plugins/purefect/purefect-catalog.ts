@@ -26,9 +26,19 @@ import {
   type ManagedPurefectClientFactory,
   type PurefectTool
 } from "./purefect-adapter.js";
+import {
+  META_GET_RAW,
+  META_REPLACE,
+  MODEL_FIELD_LABEL_EDIT_SCHEMA,
+  editModelFieldLabel,
+  validateModelFieldLabelEdit
+} from "./model-field-label-edit.js";
 
 /** Tool provider server ID; also the MCP server name, so the model sees `mcp__purefect...`. */
 export const PUREFECT_TOOL_SERVER = "purefect";
+/** Server name of the tool gateway for Runs on the owner's own host (native sandbox): that CLI may
+ * already have a personal server named `purefect`, which is switched off for the Run. */
+export const PUREFECT_NATIVE_TOOL_SERVER = "purefect-run";
 export const PUREFECT_CALL = "purefect_call";
 export const LIST_API_DOCS = "list_api_docs";
 export const READ_API_DOC = "read_api_doc";
@@ -148,17 +158,23 @@ const callDescription = [
   'Call any Purefect platform API. api_code format: "{domain}::{method}".',
   "Use list_api_docs then read_api_doc to discover APIs and their parameters.",
   "",
-  "Reading metadata (what a Domain/model/page offers): prefer the compact MetaManager::get_meta_summary",
-  "{type, code}; use MetaManager::get_meta (full, much larger) only for details the summary lacks.",
-  "get_raw/get_raw_summary are design-time APIs for",
-  "changing metadata; do not use them just to read. Before any MetaManager::replace or create,",
+  "Reading metadata (what a Domain/model/page offers): prefer the compact",
+  "pf.basis.meta.BaseMetaDomain::get_meta_summary {type, code}; use BaseMetaDomain::get_meta (full, much",
+  "larger) only for details the summary lacks. pf.designer.meta.MetaManager extends BaseMetaDomain for",
+  "developers and needs designer permission: its get_raw/get_raw_summary are design-time APIs for",
+  "changing metadata; do not use them just to read. For metadata development, start with",
+  'read_api_doc({ path: "development/README.md" }). Before any MetaManager::replace or create,',
   "read apis/meta/replace.md (full-replace rules; violations cause data loss).",
+  "For an existing model field display label, use MetaManager::replace with metadata_edit instead of params.",
+  'Start with mode="preview", then use mode="apply" with the returned version as expected_version.',
+  'Field label edit contract: read_api_doc({ path: "development/model-field-label.md" }).',
   "Before the first MetaManager::create, plan namespace and catalog (apis/meta/namespace-and-catalog.md):",
   "follow the module's existing catalog (load_cat), split by audience into authorization packages",
   "(<module>.<user-facing> / .admin / .worker / .data), one feature = one sub-package + sub-catalog; never dump flat.",
   "",
-  "Files/images: file and image fields store only pf-file:// refs (pf-platform-file:// for platform files), never URLs.",
-  '  For an external URL call pf.basis.tools.file.FileStorage::upload {"source_url":"https://...","model_code":...,"field_code":...}',
+  "Files/images: file and image fields take a pf-file:// ref (pf-platform-file:// for platform files) or a plain",
+  "  http(s) link stored as-is (not hosted). Fields with file_setting.allow_external_url=false take refs only:",
+  '  call pf.basis.tools.file.FileStorage::upload {"source_url":"https://...","model_code":...,"field_code":...}',
   "  and write the returned file_ref (see apis/file-storage/server-upload.md).",
   "",
   "Managed identity is fixed by the platform: calls run as the current user with that user's permissions. Identity/profile overrides are not supported; site selects another site of the same tenant.",
@@ -172,7 +188,7 @@ const listDescription = [
   "then use read_api_doc for the relevant file.",
   "",
   "The apis/ directory is organized by module (e.g. auth/, meta/, datastore/).",
-  "Each .md file documents one API or a group of related APIs."
+  'For metadata development workflows, list module "development".'
 ].join("\n");
 
 const readDescription = [
@@ -194,12 +210,13 @@ function purefectCall(): PurefectTool {
           type: "string",
           maxLength: 256,
           description:
-            'API code, e.g. "pf.designer.meta.MetaManager::get_meta_summary" or "blis.md.product::search"'
+            'API code, e.g. "pf.basis.meta.BaseMetaDomain::get_meta_summary" or "blis.md.product::search"'
         },
         params: {
           type: "object",
           description: "Request body as a JSON object. Omit or pass {} if no parameters needed."
         },
+        metadata_edit: MODEL_FIELD_LABEL_EDIT_SCHEMA,
         site: {
           type: "string",
           maxLength: 128,
@@ -213,10 +230,14 @@ function purefectCall(): PurefectTool {
     validateParams(params) {
       if (
         !isPlainObject(params) ||
-        Object.keys(params).some(key => !["api_code", "params", "site"].includes(key))
+        Object.keys(params).some(
+          key => !["api_code", "params", "site", "metadata_edit"].includes(key)
+        )
       )
-        invalid("arguments are api_code, params (object) and optional site");
-      const { api_code: code, params: body, site } = params;
+        invalid(
+          "arguments are api_code, params (object) and optional site, or metadata_edit instead of params"
+        );
+      const { api_code: code, params: body, site, metadata_edit: edit } = params;
       if (typeof code !== "string" || code.length > 256 || !API_CODE.test(code))
         invalid("api_code must look like Domain::service or Domain::member::service");
       if (body !== undefined && !isPlainObject(body)) invalid("params must be a JSON object");
@@ -224,16 +245,39 @@ function purefectCall(): PurefectTool {
         invalid(`params must be at most ${PARAMS_LIMIT} bytes as JSON`);
       if (site !== undefined && (typeof site !== "string" || !SITE.test(site)))
         invalid("site must be a site code");
+      if (edit !== undefined) {
+        if (code !== META_REPLACE || body !== undefined)
+          invalid("metadata_edit requires MetaManager::replace and cannot be combined with params");
+        validateModelFieldLabelEdit(edit);
+      }
     },
-    summarize: params => (typeof params.api_code === "string" ? { api_code: params.api_code } : {}),
+    summarize(params) {
+      const edit = params.metadata_edit;
+      if (isPlainObject(edit) && edit.mode === "preview") return { api_code: META_GET_RAW };
+      return typeof params.api_code === "string" ? { api_code: params.api_code } : {};
+    },
     // Approval bridge: an API code that matches the Run's confirm_api_codes waits for the user.
     confirmation(params, patterns): ConfirmPrompt | undefined {
+      const edit = params.metadata_edit;
+      if (isPlainObject(edit)) {
+        const apis = edit.mode === "preview" ? [META_GET_RAW] : [META_REPLACE, META_GET_RAW];
+        if (!apis.some(api => patterns.some(pattern => requiresConfirmation(api, pattern))))
+          return undefined;
+        return {
+          title: apis[0]!,
+          summary: callSummary({ api_code: apis[0], site: params.site, params: edit })
+        };
+      }
       const code = String(params.api_code);
       if (!patterns.some(pattern => requiresConfirmation(code, pattern))) return undefined;
       return { title: clip(code, 199), summary: callSummary(params) };
     },
-    async call(params, client) {
+    async call(params, client, signal) {
       const site = typeof params.site === "string" ? params.site : undefined;
+      if (params.metadata_edit !== undefined) {
+        validateModelFieldLabelEdit(params.metadata_edit);
+        return editModelFieldLabel(params.metadata_edit, client(site), signal, PARAMS_LIMIT);
+      }
       return client(site).request(String(params.api_code), params.params ?? {});
     }
   };
@@ -412,7 +456,7 @@ function readApiDoc(docs: ApiDocs): PurefectTool {
       properties: {
         path: {
           type: "string",
-          description: 'Relative path such as "meta/domain-template-best-practices.md".'
+          description: 'Relative path such as "development/README.md".'
         },
         start_line: { type: "integer", minimum: 1, description: "First line, default 1." },
         line_count: {
@@ -455,6 +499,9 @@ function readApiDoc(docs: ApiDocs): PurefectTool {
 
 export interface PurefectDeploymentConfig {
   gateway: string;
+  /** MCP server name the tools are registered under; the tool gateway's deployment must use the
+   * same one (default PUREFECT_TOOL_SERVER; native Runs use PUREFECT_NATIVE_TOOL_SERVER). */
+  serverId?: string;
   targetRef: string;
   targetVersion: number;
   /** purefect-client's `apis/` directory (see apiDocsDirectory). */
@@ -469,7 +516,7 @@ export function installPurefectTools(
 ) {
   const tools = [purefectCall(), listApiDocs(config.docs), readApiDoc(config.docs), readSkill()];
   const adapter = new ManagedPurefectAdapter(config.gateway, tools, factory, {
-    serverId: PUREFECT_TOOL_SERVER,
+    serverId: config.serverId ?? PUREFECT_TOOL_SERVER,
     targetRef: config.targetRef,
     targetVersion: config.targetVersion
   });

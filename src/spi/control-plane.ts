@@ -129,6 +129,13 @@ export interface Lease {
     readonly conversation_id: string;
     readonly run_no?: number;
     readonly execution_profile: "sandbox";
+    /** Where the Run executes. `platform` (absent): a sandbox behind the model gateway, with
+     * `credentials.model_service`. `local`: its owner's own machine with the owner's CLI and model
+     * account, without a model service; only an own-model sandbox runs it, bound to that owner. */
+    readonly placement?: "platform" | "local";
+    /** Member responsible for the Run (the owner of a `local` Run: the member themselves for their
+     * assistant, the responsible member for a digital employee). Required for `local`. */
+    readonly owner_member_id?: string;
     /** Opaque Harness ID (agent CLI) selected by the control plane; the composition root maps it to
      * a Driver and the sandbox to a CLI image. */
     readonly harness: string;
@@ -154,7 +161,8 @@ export interface Lease {
   /** Never logged, never passed to a sandbox. */
   readonly credentials: {
     readonly agent_token: ExpiringSecret;
-    readonly model_service: ModelService;
+    /** Present exactly for `placement: platform` Runs; a `local` Run's CLI uses its own account. */
+    readonly model_service?: ModelService;
     /** Conversation files to stage for this Run; absent = none. */
     readonly files?: readonly LeaseFile[];
   };

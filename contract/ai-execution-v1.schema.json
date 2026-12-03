@@ -74,6 +74,8 @@
               }
             },
             "execution_profile": { "enum": ["sandbox"] },
+            "placement": { "enum": ["platform", "local"], "description": "执行位置。platform（缺省）：模型网关后的沙箱，带 credentials.model_service。local：所有者本机的 Runner，用所有者本机 CLI 的模型账号，不带模型服务，只能由绑定该所有者的本机 Runner 执行" },
+            "owner_member_id": { "$ref": "#/$defs/id", "description": "Run 的责任人（交给我的助理为本人，数字员工为其责任人）；placement=local 时必填，本机 Runner 据此核对所有者" },
             "harness": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$", "description": "执行该 Run 的 Agent CLI（如 codex、claude-code），按执行档案冻结；缺省为 codex" },
             "tools": {
               "type": "array",
@@ -144,11 +146,12 @@
         "credentials": {
           "type": "object",
           "description": "只放在 Worker 网关内存中，不进沙箱、不写日志。",
-          "required": ["agent_token", "model_service"],
+          "required": ["agent_token"],
           "properties": {
             "agent_token": { "$ref": "#/$defs/secret", "description": "执行人短期令牌（≤60 秒），每次 sync 续发" },
             "model_service": {
               "type": "object",
+              "description": "placement=platform 时必填；placement=local 时不得出现",
               "required": ["base_uri", "wire_api", "model", "api_key"],
               "properties": {
                 "base_uri": { "type": "string", "pattern": "^https://" },
@@ -179,7 +182,14 @@
             }
           }
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": { "required": ["run"], "properties": { "run": { "required": ["placement"], "properties": { "placement": { "const": "local" } } } } },
+          "then": { "properties": { "run": { "required": ["owner_member_id"] }, "credentials": { "not": { "required": ["model_service"] } } } },
+          "else": { "properties": { "credentials": { "required": ["model_service"] } } }
+        }
+      ]
     },
 
     "syncRequest": {

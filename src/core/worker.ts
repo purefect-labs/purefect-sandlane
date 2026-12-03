@@ -54,6 +54,9 @@ import { FrozenInputContext, executionTurnInput } from "./turn-input.js";
 import { createHash } from "node:crypto";
 import { nativeKindForHarness, type NativeSnapshot } from "../common/native-session.js";
 import type { NativeCacheUse, NativeSessionCache } from "./native-session-cache.js";
+import { MAX_RUN_MS } from "../common/run-limits.js";
+import { BUILTIN_HARNESS_METADATA, isBuiltinHarness } from "../common/builtin-harness.js";
+import type { ModelWire } from "../spi/model-upstream.js";
 
 export type LaneLog = (code: string, fields?: Readonly<Record<string, string | number>>) => void;
 
@@ -100,9 +103,19 @@ export interface LaneOptions {
   readonly download?: typeof fetch;
 }
 
-const MAX_RUN_MS = 30 * 60_000;
+/** Keep a bounded window after the CLI stops for sandbox shutdown, final event sync and complete.
+ * Engine deadlines include this reserve; without it a turn that reaches its normal limit can
+ * lose its lease while reporting an otherwise valid terminal outcome. */
+const DEADLINE_SETTLEMENT_RESERVE_MS = 30_000;
 const DELTA_CHUNK = 4_000;
 const MAX_EVENTS_PER_SYNC = 200;
+/** Model name recorded for Runs whose CLI uses its own configured model account. */
+const OWN_MODEL = "own-model";
+
+/** Wire of a built-in Harness (own-model grants only; no gateway serves them). */
+function builtinWire(harness: string): ModelWire {
+  return isBuiltinHarness(harness) ? BUILTIN_HARNESS_METADATA[harness].wire : "responses";
+}
 /** Throttle between syncs; the Run's first event and its first text are exempt (first feedback). */
 const MIN_SYNC_GAP_MS = 100;
 const COMPLETE_GRACE_MS = 5_000;
@@ -570,9 +583,12 @@ class RunExecution {
       observe: this.observe
     } = lane.deps);
     this.secrets = secrets;
-    this.reasoningEffort = secrets.model_service.reasoning_effort;
+    this.reasoningEffort = secrets.model_service?.reasoning_effort;
     this.leaseUntil = lease.lease_until;
-    this.expiresAt = Math.min(lease.deadline_at, Date.now() + MAX_RUN_MS - 5_000);
+    this.expiresAt = Math.min(
+      lease.deadline_at - DEADLINE_SETTLEMENT_RESERVE_MS,
+      Date.now() + MAX_RUN_MS - 5_000
+    );
     this.fields = Object.freeze({ job: lease.job_id, run: lease.run.run_id });
   }
 
@@ -708,7 +724,18 @@ class RunExecution {
     } catch {
       return failed("invalid_input", "The frozen Run input exceeds Worker limits");
     }
-    const model = secrets.model_service.model;
+    // `local` Runs (own model account, no model service) run only on an own-model sandbox, and
+    // such a sandbox runs nothing else: a mismatch is a routing error, never a fallback.
+    const local = lease.run.placement === "local";
+    if (local !== (this.launcher.capabilities.ownModel === true))
+      return failed(
+        "model_service_unsupported",
+        local
+          ? "This Worker cannot run Runs placed on their owner's own machine"
+          : "This runner runs only Runs placed on its owner's own machine"
+      );
+    const service = secrets.model_service;
+    const model = service?.model ?? OWN_MODEL;
     if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(model))
       return failed("model_service_unsupported", "The configured model name is not supported");
     const settings = this.lane.settings;
@@ -764,17 +791,18 @@ class RunExecution {
         attributes: lease.run.identity.attributes,
         runtime: { runtimeId: settings.runtimeId, allocationId },
         harness: lease.run.harness,
-        modelWire: secrets.model_service.wire_api,
+        // Own-model runtimes serve no model gateway: these model fields are inert there.
+        modelWire: service?.wire_api ?? builtinWire(lease.run.harness),
         modelAlias: settings.modelAlias,
         providerModel: model,
-        baseUri: secrets.model_service.base_uri,
+        baseUri: service?.base_uri ?? "",
         enabledTools: gatewayTools,
         webAccess: lease.run.web_access,
         ...(fileTools ? { fileTools: true } : {}),
         expiresAt: this.expiresAt
       },
       {
-        modelKey: secrets.model_service.api_key,
+        modelKey: service?.api_key ?? "",
         agentToken: {
           value: secrets.agent_token.value,
           expiresAt: secrets.agent_token.expires_at
@@ -836,8 +864,8 @@ class RunExecution {
         runNo: lease.run.run_no,
         fingerprint: digest([
           model,
-          secrets.model_service.base_uri,
-          secrets.model_service.wire_api,
+          service?.base_uri,
+          service?.wire_api,
           settings.modelAlias,
           settings.toolServer,
           lease.run.identity,
@@ -902,6 +930,7 @@ class RunExecution {
           ...(lease.run.identity.tenant_access_id
             ? { tenantAccessId: lease.run.identity.tenant_access_id }
             : {}),
+          ...(lease.run.owner_member_id ? { ownerMemberId: lease.run.owner_member_id } : {}),
           generation: lease.generation,
           conversationId: lease.run.conversation_id,
           expiresAt: this.expiresAt,
@@ -956,7 +985,7 @@ class RunExecution {
     const driver = session.driver.capabilities;
     // The gateway serves the Run the entry of its lease's wire only: a Driver speaking another
     // wire could never reach the model.
-    if (driver.modelWire !== secrets.model_service.wire_api)
+    if (secrets.model_service && driver.modelWire !== secrets.model_service.wire_api)
       return harnessUnavailable(lease.run.harness);
     session.driver.on("event", () => {
       this.notify();

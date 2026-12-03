@@ -91,7 +91,9 @@ function check(file, { specifier, typeOnly }) {
           "harness/builtin-runtime.js",
           "gateway/model",
           "gateway/tool"
-        ].includes(to))
+        ].includes(to)) ||
+      (file === "runtime/native.ts" &&
+        ["sandbox/native", "harness/codex", "harness/claude-code", "gateway/tool"].includes(to))
       ? undefined
       : "runtime/ imports only core/, spi/, common/ and its own directory";
   if (to === "spi" || to === "common") return undefined;

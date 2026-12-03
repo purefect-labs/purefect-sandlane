@@ -16,6 +16,7 @@
 import http from "node:http";
 import type { Duplex } from "node:stream";
 import { DockerOutputDecoder } from "./docker-output.js";
+import { MAX_RUN_MS } from "../../common/run-limits.js";
 
 /** Byte-channel closure is NOT evidence that the CLI or container has stopped. */
 export interface DockerAttachChannel {
@@ -80,7 +81,7 @@ function openDockerChannel(
       (!Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 1)) ||
     !Number.isSafeInteger(expiresAt) ||
     expiresAt <= Date.now() ||
-    expiresAt > Date.now() + 30 * 60_000
+    expiresAt > Date.now() + MAX_RUN_MS
   ) {
     return Promise.reject(new Error("Invalid Docker attach binding"));
   }

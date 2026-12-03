@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+import http from "node:http";
 import https from "node:https";
 import type { ServerOptions } from "node:https";
 import { randomUUID } from "node:crypto";
@@ -112,11 +113,31 @@ function failureText(error: unknown): string {
 export function createToolMcpServer(tls: ServerOptions, hostname: string, gateway: Pick<ToolGateway, "invoke">,
   lookup: McpRunLookup, tools: readonly Readonly<ToolDescriptor>[], serverName = "sandlane-tools"): https.Server {
   if (!tls.key || !tls.cert || !/^[a-zA-Z0-9.-]+$/.test(hostname)) throw Error("Explicit MCP TLS identity required");
+  const server = https.createServer({ ...tls, minVersion: "TLSv1.2", handshakeTimeout: 5000, ...LIMITS },
+    toolMcpHandler(hostname, gateway, lookup, tools, serverName));
+  server.maxConnections = 64;
+  return server;
+}
+
+/** The same MCP endpoint over plain HTTP, for a CLI running on this host (a native sandbox). It
+ * is meant to listen on the loopback interface only: the Run's capability in the Authorization
+ * header is then the only credential, and it never crosses the network. Requests must name
+ * `127.0.0.1` as their host, which also refuses DNS-rebinding pages in a local browser. */
+export function createLoopbackToolMcpServer(gateway: Pick<ToolGateway, "invoke">, lookup: McpRunLookup,
+  tools: readonly Readonly<ToolDescriptor>[], serverName = "sandlane-tools"): http.Server {
+  const server = http.createServer({ ...LIMITS }, toolMcpHandler("127.0.0.1", gateway, lookup, tools, serverName));
+  server.maxConnections = 64;
+  return server;
+}
+
+const LIMITS = Object.freeze({ maxHeaderSize: 8192, headersTimeout: 5000, requestTimeout: 10_000 });
+
+function toolMcpHandler(hostname: string, gateway: Pick<ToolGateway, "invoke">, lookup: McpRunLookup,
+  tools: readonly Readonly<ToolDescriptor>[], serverName: string): http.RequestListener {
   if (tools.some(tool => typeof tool.readOnly !== "boolean")) throw Error("Tool classification required");
   const published = new Map(tools.map(tool => [tool.alias, tool]));
   let active = 0;
-  const server = https.createServer({ ...tls, minVersion: "TLSv1.2", handshakeTimeout: 5000, maxHeaderSize: 8192,
-    headersTimeout: 5000, requestTimeout: 10_000 }, async (req, res) => {
+  return async (req, res) => {
     res.setHeader("cache-control", "no-store");
     const fail = (status: number) => {
       if (res.destroyed || res.writableEnded) return;
@@ -271,7 +292,5 @@ export function createToolMcpServer(tls: ServerOptions, hostname: string, gatewa
       await transport.handleRequest(req, res, body);
     } catch { fail(503); }
     finally { clearTimeout(bodyDeadline); if (res.writableEnded || res.destroyed) clean(); }
-  });
-  server.maxConnections = 64;
-  return server;
+  };
 }

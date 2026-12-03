@@ -165,6 +165,7 @@ npm test
 - [配置参考](./docs/configuration.md)
 - [主流模型接入与兼容验证](./docs/model-providers.md)
 - [日常运维](./docs/operations.md)
+- [本机 Runner](./docs/local-runner.md)（实验性，非沙箱）
 - [执行内核与 Purefect 契约](./docs/control-plane.md)
 - [联网访问](./docs/web-access.md)
 - [Claude Code 支持](./docs/claude-code.md)

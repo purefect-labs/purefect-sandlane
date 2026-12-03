@@ -34,6 +34,14 @@ managed 模式的 purefect-client 不透出平台 fault 码，所以模型只能
 结果超过 64 KB 时调用照常记为成功，返回 `{result_omitted:"TOOL_RESULT_TOO_LARGE", bytes, limit, hint}`，
 让模型缩小查询范围。
 
+受管 Codex 的工具输出预算为 8000 tokens，作用于发往模型的工具内容。MCP 的 64 KB 结果上限仍单独生效。
+
+模型自有字段的显示名可用 `purefect_call` 的 `metadata_edit` 模式：`api_code` 设置为
+`pf.designer.meta.MetaManager::replace`，传 `metadata_edit`，省略 `params`。`preview` 返回字段差异和版本，
+`apply` 使用该版本作为 `expected_version`。Worker 在同一租户与站点执行完整 `get_raw`、`replace` 和写后回读，
+沿用原 API 的权限和适用的确认策略。仅支持 Model 自有字段，完整下游写入体仍限 32,000 字节。接口参数和返回示例见
+`read_api_doc({path:"development/model-field-label.md"})`。
+
 ## 页面动作（workspace_action）
 
 链路对两种 CLI 相同：CLI 经 MCP 调用 → 工具网关按 Run 的工具 capability 找到该 Run → 该 Run 的

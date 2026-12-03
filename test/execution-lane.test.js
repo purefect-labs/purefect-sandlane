@@ -847,6 +847,56 @@ test("a Harness this Worker cannot run settles as a definite harness_unavailable
   assert.equal(registry.size, 0);
 });
 
+test("own-model sandboxes take exactly the local leases, other Workers never do", async t => {
+  const { state, control } = await fakeEngine(t);
+  state.claimToken = "c".repeat(43);
+  const registry = new RunCredentialRegistry();
+  const ownModel = lease({ run: { placement: "local", owner_member_id: "401" } });
+  delete ownModel.credentials.model_service;
+  const native = launcher => ({
+    ...launcher,
+    capabilities: { isolation: "local", ownModel: true }
+  });
+  // A platform sandbox cannot run a lease without a model service, an own-model one cannot run
+  // a lease with one: neither opens a sandbox.
+  const platform = fakeLauncher(() => assert.fail("must not open"));
+  await lane(control, platform, registry, []).execute(
+    ownModel,
+    state.claimToken,
+    new AbortController().signal
+  );
+  const refusing = fakeLauncher(() => assert.fail("must not open"));
+  await lane(control, native(refusing), registry, [], { allowLocalSandbox: true }).execute(
+    lease(),
+    state.claimToken,
+    new AbortController().signal
+  );
+  // The own-model sandbox runs the matching lease and is told its owner.
+  const running = fakeLauncher(() =>
+    fakeDriver(async driver => {
+      driver.emitEvent("message.delta", { delta: "done" });
+      driver.emitEvent("run.completed");
+    })
+  );
+  await lane(control, native(running), registry, [], { allowLocalSandbox: true }).execute(
+    ownModel,
+    state.claimToken,
+    new AbortController().signal
+  );
+  assert.deepEqual(
+    state.completes.map(complete => [complete.outcome.status, complete.outcome.error?.code]),
+    [
+      ["FAILED", "model_service_unsupported"],
+      ["FAILED", "model_service_unsupported"],
+      ["SUCCEEDED", undefined]
+    ]
+  );
+  assert.equal(platform.requests.length + refusing.requests.length, 0);
+  assert.equal(running.requests.length, 1);
+  assert.equal(running.requests[0].ownerMemberId, "401");
+  assert.equal(registry.size, 0);
+});
+
 test("unconfirmed sandbox stop withholds settlement and revokes gateway access at once", async t => {
   const { state, control } = await fakeEngine(t);
   state.claimToken = "c".repeat(43);

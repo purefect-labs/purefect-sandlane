@@ -23,13 +23,14 @@ SandLane 是面向多租户、多用户控制面的自托管 Agent CLI 执行平
 - [MCP 安装与接入](./mcp.md)，以及[业务 SDK 模板](../examples/mcp-sdk/README.md)
 - [工具与页面动作](./tools-and-page-actions.md)
 - [联网访问](./web-access.md)
-- [记忆接入](./memory.md)
+- [记忆接入](./memory.md)，以及[精简摘要与个人记忆](./memory-lite.md)（可选，默认关闭）
 - [CLI 原生会话复用](./native-sessions.md)（Codex、Claude Code、Qwen Code、OpenCode；实验性，默认关闭）
 
 ## 运行与开发
 
 - [控制面契约](./control-plane.md)
 - [日常运维](./operations.md)、[状态面板](./status-panel.md)
+- [本机 Runner](./local-runner.md)（在所有者自己的 Mac 上用本机 CLI 执行；实验性，非沙箱）
 - [沙箱验证](./sandbox-validation.md)
 - [安全说明](../SECURITY.md)、[开发与贡献](../CONTRIBUTING.md)
 - [变更记录](../CHANGELOG.md)、[发布流程](./releasing.md)

@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -54,10 +54,19 @@ for (const required of [
   "dist/spi/run-credentials.d.ts",
   "dist/spi/status.js",
   "dist/spi/status.d.ts",
-  "contract/ai-execution-v1.schema.json"
+  "contract/ai-execution-v1.schema.json",
+  "dist/bin/local-runner.js",
+  "dist/bin/local-runner-config.js",
+  "docs/local-runner.md"
 ]) {
   if (!files.includes(required)) throw new Error(`Package is missing ${required}`);
 }
+// The local runner is a published command: its entry must be the declared bin and executable.
+const manifest = JSON.parse(readFileSync("package.json", "utf8"));
+if (manifest.bin?.["sandlane-local-runner"] !== "dist/bin/local-runner.js")
+  throw new Error("package.json must declare the sandlane-local-runner bin");
+if (!readFileSync("dist/bin/local-runner.js", "utf8").startsWith("#!/usr/bin/env node\n"))
+  throw new Error("dist/bin/local-runner.js must start with a node shebang");
 
 console.log(`Validated ${files.length} package files`);
 

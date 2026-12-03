@@ -113,6 +113,22 @@ test("the tool is offered to desktop interaction turns with the operations the b
   );
 });
 
+test("view-only navigation offers open without links or approval", () => {
+  const context = { ...DESKTOP, interaction_scope: "open_view" };
+  const input = envelope(context);
+  const offer = WORKSPACE_ACTIONS.offer(input);
+  assert.deepEqual(offer.inputSchema.properties.op.enum, ["open"]);
+  assert.deepEqual(offer.inputSchema.properties.mode.enum, ["view"]);
+  const args = { op: "open", page: "sales.OrderDomain::detail_view", oid: "42" };
+  assert.equal(offer.checkArguments({ ...args, mode: "view" }), null);
+  assert.ok(offer.checkArguments({ ...args, mode: "edit" }));
+  assert.ok(offer.checkArguments({ ...args, values: {} }));
+  assert.ok(offer.checkArguments({ op: "read" }));
+  assert.equal(WORKSPACE_ACTIONS.confirmation(input), undefined);
+  assert.equal(workspaceInstructions(context, { toolOps: [] }), undefined);
+  assert.doesNotMatch(workspaceInstructions(context, { toolOps: ["open"] }), /p-open/);
+});
+
 test("arguments are checked per operation, with bounded size and depth", () => {
   const ops = ALL_INTERACTION_OPS;
   const ok = [
@@ -193,6 +209,22 @@ test("arguments are checked per operation, with bounded size and depth", () => {
   for (const [args, reason] of bad) assert.match(validateActionArguments(args, ops), reason);
   // The browser lists every open page (with targets) for an argument-less describe.
   assert.equal(validateActionArguments({ op: "describe" }, ops), null);
+});
+
+test("detail navigation uses the Domain page member for tool calls and links", () => {
+  const tool = WORKSPACE_ACTIONS.offer(envelope(DESKTOP));
+  const mobile = workspaceInstructions({ ...DESKTOP, surface: "mobile" }, { toolOps: [] });
+  for (const instructions of [tool.description, mobile]) {
+    assert.match(instructions, /source list's configured detail page code/);
+    assert.match(instructions, /runtime metadata summary/);
+    assert.match(instructions, /open sales\.OrderDomain::detail_view/);
+    assert.match(instructions, /the arrow names the underlying page definition/);
+    assert.match(instructions, /record ID as the string oid/);
+  }
+  assert.equal(
+    tool.checkArguments({ op: "open", page: "sales.OrderDomain::detail_view", oid: "123" }),
+    null
+  );
 });
 
 test("instructions: links on every client, the tool preferred when offered", () => {

@@ -1,0 +1,10 @@
+{
+  "client_id": "local.owner-mac",
+  "engine_origin": "https://engine.example.com",
+  "control_site": "m-design",
+  "control_tenant": "pf-sys",
+  "owner": { "tenant_id": "100", "member_id": "100" },
+  "lanes": ["local.100"],
+  "client_module": "/Users/owner/purefect-client/lib/purefect_client.js",
+  "codex": "/usr/local/bin/codex"
+}

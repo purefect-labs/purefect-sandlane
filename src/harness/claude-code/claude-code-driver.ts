@@ -34,6 +34,7 @@ import type {
 } from "../../spi/harness.js";
 import { CLAUDE_CODE_WEB_FUNCTIONS } from "./claude-code-launcher.js";
 import { nativeThreadPath, type NativeThread } from "../../common/native-session.js";
+import { MAX_RUN_MS } from "../../common/run-limits.js";
 
 /** Speaks Anthropic Messages to the model gateway; tools (the client action included) come from
  * the tool gateway over MCP. */
@@ -126,7 +127,7 @@ export class ClaudeCodeDriver extends EventEmitter implements HarnessDriver {
     if (
       !Number.isSafeInteger(input.expiresAt) ||
       input.expiresAt <= Date.now() ||
-      input.expiresAt > Date.now() + 30 * 60_000 ||
+      input.expiresAt > Date.now() + MAX_RUN_MS ||
       !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(input.runId) ||
       typeof input.prompt !== "string" ||
       !input.prompt.trim() ||
@@ -163,7 +164,7 @@ export class ClaudeCodeDriver extends EventEmitter implements HarnessDriver {
       () => {
         void this.cancel().catch(() => {});
       },
-      Math.min(input.expiresAt - Date.now(), 30 * 60_000)
+      Math.min(input.expiresAt - Date.now(), MAX_RUN_MS)
     );
     try {
       await this.transport.start({
