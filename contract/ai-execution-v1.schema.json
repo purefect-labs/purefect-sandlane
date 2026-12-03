@@ -67,7 +67,7 @@
             "source": {
               "type": "object",
               "required": ["type"],
-              "description": "Run 的来源。conversation：用户对话，可以用 propose_task 提议任务（须同时有 input.mentions）；task：派单服务派给数字员工的任务，用 report_task 回报结果（ref 为任务 id）。缺省时两个任务工具都不提供",
+              "description": "Run 的来源。conversation：用户对话，可以用 propose_task 提议任务（须同时有 input.mentions）；员工对话不带 source，有 input.schedule_self 时只能为该员工提议定时任务；task：派单服务派给数字员工的任务，用 report_task 回报结果（ref 为任务 id）。缺省时两个任务工具都不提供",
               "properties": {
                 "type": { "enum": ["conversation", "task", "todo", "schedule", "mail"] },
                 "ref": { "type": "string" }
@@ -127,6 +127,16 @@
                       "name": { "type": "string", "maxLength": 128 },
                       "is_digital": { "type": "boolean", "description": "是否数字员工" }
                     }
+                  }
+                },
+                "schedule_self": {
+                  "type": "object",
+                  "required": ["member_id", "name"],
+                  "description": "可选：员工对话里发起人对会话员工有指派层级时才有，值为该员工。可以用 propose_task 为它提议定时 / 周期任务（必须带 trigger_type once 或 recurring），只生成建议卡片",
+                  "properties": {
+                    "member_id": { "$ref": "#/$defs/id" },
+                    "name": { "type": "string", "maxLength": 128 },
+                    "is_digital": { "type": "boolean", "description": "是否数字员工" }
                   }
                 },
             "instructions": { "type": "string", "description": "可选：成员智能体配置合成的指导（岗位职责、工作指令或个人偏好、技能索引），提交时冻结；业务对话中 Worker 将其作为带标签的小节并入平台系统指令（不授予任何权限），未配置系统指令时作为上下文数据。技能正文由模型用 read_skill 按需读取" },
@@ -285,7 +295,7 @@
       "allOf": [{ "$ref": "#/$defs/proof" }],
       "type": "object",
       "required": ["request_id", "assignee_member_id", "title"],
-      "description": "propose_task：对话 Run 执行中提议一项任务。负责人必须在 run.input.mentions 中；是数字员工时以发起人身份立即建任务并派单，是真人时在会话里生成待用户确认的建议卡片（task.proposed）。带 trigger_type 时是定时 / 周期任务或收到邮件触发：不论派给谁都只生成建议卡片（kind=plan），用户确认后建计划。trigger_type=mail 时 mail_senders 必填（真人计划也一样），不能带时间规则字段与 due_at；执行方式由平台固定为先确认再执行，请求里带 mail_mode、mode 或 event_config 一律报 task_plan_invalid。同一 request_id 重发返回同一结果",
+      "description": "propose_task：对话 Run 执行中提议一项任务。负责人必须在 run.input.mentions 中，或是员工对话的 run.input.schedule_self（此时必须带 trigger_type once / recurring，其余提议报 ai_run_operation_forbidden）；是数字员工时以发起人身份立即建任务并派单，是真人时在会话里生成待用户确认的建议卡片（task.proposed）。带 trigger_type 时是定时 / 周期任务或收到邮件触发：不论派给谁都只生成建议卡片（kind=plan），用户确认后建计划。trigger_type=mail 时 mail_senders 必填（真人计划也一样），不能带时间规则字段与 due_at；执行方式由平台固定为先确认再执行，请求里带 mail_mode、mode 或 event_config 一律报 task_plan_invalid。同一 request_id 重发返回同一结果",
       "properties": {
         "request_id": { "$ref": "#/$defs/identifier" },
         "assignee_member_id": { "$ref": "#/$defs/id" },

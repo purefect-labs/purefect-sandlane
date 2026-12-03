@@ -730,3 +730,77 @@ test("propose response and failures for mail triggers: mailbox_email is parsed (
   );
   assert.match(refused("task_plan_invalid"), /mail-triggered task's arguments are invalid/);
 });
+
+test("schedule_self: an employee conversation offers propose_task for scheduled work for the employee itself only", async () => {
+  const self = { member_id: "21", name: "程序猿", is_digital: true };
+  const calls = [];
+  const tools = taskDelegationTools(async request => {
+    calls.push(request);
+    return {
+      result: "proposed",
+      proposal_id: "9:" + request.request_id,
+      next_fire_at: 1_796_342_400_000
+    };
+  });
+  const lease = parseLease(rawLease({}, { schedule_self: self }));
+  assert.deepEqual(lease.run.input.schedule_self, self);
+  assert.equal(lease.run.source, undefined);
+  const offer = tools[0].offer(lease);
+  assert.ok(offer, "offered without a source or mentions");
+  assert.deepEqual(offer.inputSchema.properties.assignee_member_id.enum, ["21"]);
+  assert.deepEqual(offer.inputSchema.properties.trigger_type.enum, ["once", "recurring"]);
+  assert.equal(offer.inputSchema.properties.due_at, undefined);
+  assert.equal(offer.inputSchema.properties.mail_senders, undefined);
+  assert.ok(offer.inputSchema.required.includes("trigger_type"));
+  assert.match(offer.description, /Schedule future or recurring work for yourself/);
+  assert.doesNotMatch(offer.description, /@-mentioned/);
+  // A background source never takes it, and the arguments still go through the schedule checks.
+  for (const type of ["task", "todo", "schedule", "mail"])
+    assert.equal(
+      tools[0].offer(parseLease(rawLease({ source: { type } }, { schedule_self: self }))),
+      undefined
+    );
+
+  const now = { assignee_member_id: "21", title: "出日报" };
+  assert.match(proposeArguments(now, [], self).problem, /only scheduled or recurring work/);
+  assert.match(
+    proposeArguments({ ...now, trigger_type: "mail", mail_senders: ["a@b.com"] }, [], self).problem,
+    /only scheduled or recurring work/
+  );
+  assert.match(
+    proposeArguments(
+      { ...now, assignee_member_id: "22", trigger_type: "once", run_at: "2030-01-02 09:00" },
+      [],
+      self
+    ).problem,
+    /21/
+  );
+  const scheduled = {
+    ...now,
+    trigger_type: "recurring",
+    repeat_rule: "weekdays",
+    time_of_day: "09:00"
+  };
+  assert.ok("args" in proposeArguments(scheduled, [], self));
+  // With mentions as well (an assistant conversation) the mentioned members keep their full use.
+  assert.ok("args" in proposeArguments({ assignee_member_id: "12", title: "x" }, MENTIONS, self));
+
+  const result = await offer.call(scheduled, {
+    proof: { job_id: "1", generation: 2, claim_token: "c".repeat(32) },
+    callId: "call-1",
+    signal: AbortSignal.timeout(5000)
+  });
+  assert.equal(result.code, "proposed_plan");
+  assert.match(result.text, /程序猿/);
+  assert.equal(calls[0].assignee_member_id, "21");
+  assert.equal(calls[0].trigger_type, "recurring");
+});
+
+test("schedule_self: a malformed entry rejects the lease; it matches the contract", async () => {
+  assert.throws(() => parseLease(rawLease({}, { schedule_self: { name: "x" } })));
+  assert.throws(() => parseLease(rawLease({}, { schedule_self: { member_id: "21", name: 1 } })));
+  assert.throws(() => parseLease(rawLease({}, { schedule_self: "21" })));
+  const schema = JSON.parse(await readFile(CONTRACT, "utf8"));
+  const input = schema.$defs.lease.properties.run.properties.input.properties;
+  assert.deepEqual(input.schedule_self.required, ["member_id", "name"]);
+});

@@ -63,6 +63,10 @@ export interface FrozenRunInput {
    * internal members of the tenant), in order. A mention only points at someone; it never means
    * "do this for them" by itself. */
   readonly mentions?: readonly Mention[];
+  /** The Run's subject in a conversation the user holds directly with a digital employee, present
+   * only when the user may schedule future or recurring work for it. It only allows proposing such
+   * scheduled work for that employee; the control plane still decides and the user confirms. */
+  readonly schedule_self?: Mention;
 }
 
 export interface Mention {

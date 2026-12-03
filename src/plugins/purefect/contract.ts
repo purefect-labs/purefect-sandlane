@@ -34,6 +34,7 @@ import {
   type Lease,
   type LeaseFile,
   type LeaseProof,
+  type Mention,
   type OutputResult,
   type RunSource,
   type SyncResponse
@@ -156,6 +157,18 @@ export function parseRunSource(
 /** Mentions the Worker keeps (the platform's own limit); further ones are dropped. */
 const MAX_MENTIONS = 10;
 const MENTION_NAME_MAX = 128;
+
+/** `run.input.schedule_self`: shaped like a mention (the name may be empty, as the Engine sends a
+ * member without one). */
+function parseScheduleSelf(v: Record<string, unknown>): Mention {
+  if (v.is_digital !== undefined && typeof v.is_digital !== "boolean") invalid();
+  const name = typeof v.name === "string" && v.name.length <= MENTION_NAME_MAX ? v.name : invalid();
+  return Object.freeze({
+    member_id: id(v.member_id),
+    name,
+    ...(v.is_digital === undefined ? {} : { is_digital: v.is_digital as boolean })
+  });
+}
 
 /** `run.web_access` as a neutral policy: open = any site; otherwise the allowed domains (with
  * subdomains), none of them = off. An absent grant (older Engines) means no web access. */
@@ -324,6 +337,12 @@ export function parseLease(value: unknown, adjusted: LeaseAdjusted = () => {}): 
       ...(m.is_digital === undefined ? {} : { is_digital: m.is_digital as boolean })
     });
   });
+  // The employee itself in an employee conversation, when the user may schedule work for it. Unlike a
+  // mention it grants a tool, so a malformed entry fails the lease instead of being repaired.
+  const scheduleSelf =
+    input.schedule_self === undefined || input.schedule_self === null
+      ? undefined
+      : parseScheduleSelf(object(input.schedule_self));
   const runNo = run.run_no === undefined || run.run_no === null ? undefined : int(run.run_no, 1);
   const digest = text(run.input_digest, 64);
   if (!/^[0-9a-f]{64}$/.test(digest)) invalid();
@@ -372,7 +391,8 @@ export function parseLease(value: unknown, adjusted: LeaseAdjusted = () => {}): 
         history: Object.freeze(messages),
         ...(uiContext ? { ui_context: uiContext } : {}),
         ...(instructions ? { instructions } : {}),
-        ...(mentions.length ? { mentions: Object.freeze(mentions) } : {})
+        ...(mentions.length ? { mentions: Object.freeze(mentions) } : {}),
+        ...(scheduleSelf ? { schedule_self: scheduleSelf } : {})
       }),
       input_digest: digest
     }),
