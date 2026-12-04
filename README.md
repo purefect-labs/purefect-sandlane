@@ -198,3 +198,6 @@ SandLane 的使用说明与技术细节维护在[本仓库文档](./docs/README.
 Purefect SandLane 使用 [Apache License 2.0](./LICENSE)，其他归属与声明见 [NOTICE](./NOTICE)。
 
 公开镜像中包含或由部署者自行安装的第三方 Agent CLI、模型服务商和所连接的服务，仍受各自许可证与条款约束。Claude Code 多租户使用的相关事项见 [Claude Code 支持](./docs/claude-code.md)。
+
+## 公众号
+<img width="258" height="258" alt="image" src="https://github.com/user-attachments/assets/675c3e71-5a06-4204-ba43-f0348e11648b" />
