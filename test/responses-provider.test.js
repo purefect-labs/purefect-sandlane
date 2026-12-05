@@ -37,6 +37,52 @@ const reply = events =>
   });
 const signal = () => new AbortController().signal;
 
+test("failed Responses calls report fixed diagnostic phases without provider text", async () => {
+  const cases = [
+    [
+      "read-failed",
+      () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new Error(secret));
+            }
+          }),
+          { headers: { "content-type": "text/event-stream" } }
+        )
+    ],
+    ["missing-terminal", () => reply([{ type: "response.created", sequence_number: 0 }])],
+    [
+      "response.failed",
+      () => reply([{ type: "response.failed", sequence_number: 0, message: secret }])
+    ],
+    [
+      "event-validation",
+      () => reply([{ type: "response.unrecognized", sequence_number: 0, message: secret }])
+    ],
+    [
+      "terminal-validation",
+      () => {
+        const invalid = terminal();
+        invalid.response.usage.input_tokens = -1;
+        return reply([invalid]);
+      }
+    ]
+  ];
+  for (const [reason, response] of cases) {
+    const phases = [];
+    const provider = new ResponsesProvider("https://approved.example", async () => response());
+    await assert.rejects(
+      provider.invoke(request, "authorized-model", secret, [], signal(), undefined, (...entry) =>
+        phases.push(entry)
+      ),
+      { message: "MODEL_RESPONSES_PROVIDER_UNAVAILABLE" }
+    );
+    assert.deepEqual(phases.at(-1), [`provider-failed:${reason}`]);
+    assert.ok(!JSON.stringify(phases).includes(secret));
+  }
+});
+
 test("provider function calls must match the exact approved namespace pair", async () => {
   const managed = parseResponsesRequest(
     {

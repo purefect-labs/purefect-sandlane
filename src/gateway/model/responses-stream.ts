@@ -25,7 +25,9 @@ const STREAM_LIMIT = 4 * 1024 * 1024;
 const EVENT_LIMIT = 8192;
 
 export class ResponsesStreamError extends Error {
-  constructor() {
+  constructor(
+    readonly reason: "frame-invalid" | "read-failed" | "missing-terminal" = "frame-invalid"
+  ) {
     super("MODEL_STREAM_INVALID");
   }
 }
@@ -98,7 +100,9 @@ export async function* readResponsesEvents(
   try {
     signal.throwIfAborted();
     for (;;) {
-      const chunk = await reader.read();
+      const chunk = await reader.read().catch(() => {
+        throw new ResponsesStreamError("read-failed");
+      });
       signal.throwIfAborted();
       if (chunk.done) break;
       size += chunk.value.byteLength;
@@ -132,10 +136,10 @@ export async function* readResponsesEvents(
     }
     decoder.decode(); // Reject an incomplete trailing UTF-8 code point.
     frames.finish();
-    if (!terminal) throw new ResponsesStreamError();
-  } catch {
+    if (!terminal) throw new ResponsesStreamError("missing-terminal");
+  } catch (error) {
     // Provider error text, URLs and payloads must not escape through parser diagnostics.
-    throw new ResponsesStreamError();
+    throw error instanceof ResponsesStreamError ? error : new ResponsesStreamError();
   } finally {
     signal.removeEventListener("abort", abort);
     await reader.cancel().catch(() => {});

@@ -121,6 +121,11 @@ function message(value: RecordValue, web: boolean, files: boolean): void {
       inputImage(p);
       continue;
     }
+    if (value.role === "assistant" && p.type === "output_text" && p.logprobs !== undefined) {
+      if (!Array.isArray(p.logprobs)) throw new ResponsesRequestError();
+      // Token probabilities describe the previous output and aren't needed to replay its text.
+      delete p.logprobs;
+    }
     fields(p, ["type", "text", "annotations"]);
     oneOf(p.type, ["input_text", "output_text"]);
     text(p.text);
