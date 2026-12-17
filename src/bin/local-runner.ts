@@ -35,7 +35,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -105,6 +105,12 @@ async function run(): Promise<void> {
   if (!secret) throw new Error(`No credential for ${config.client_id}; run "credential init"`);
   const workdir = config.workdir ?? path.join(HOME, "SandLane", "work");
   await mkdir(workdir, { recursive: true, mode: 0o700 });
+  // A member's own directory is an existing directory of this user (a project): never created here.
+  for (const [member, dir] of Object.entries(config.workdirs ?? {})) {
+    const info = await stat(dir).catch(() => undefined);
+    if (!info?.isDirectory() || info.uid !== process.getuid?.())
+      throw new Error(`workdirs.${member} must be an existing directory you own`);
+  }
   const env = process.env;
   const host =
     os
@@ -116,7 +122,8 @@ async function run(): Promise<void> {
     env,
     localRunnerEnv(config, secret, {
       workdir,
-      runtimeId: `${config.client_id}.${host}`.slice(0, 120)
+      runtimeId: `${config.client_id}.${host}`.slice(0, 120),
+      processLedger: path.join(STATE, "native-processes.json")
     })
   );
   if (config.status_port) {

@@ -144,7 +144,10 @@ DeepSeek、智谱、Qwen 等上游的协议、地址前缀、认证和实际验�
 |---|---|---|
 | `SANDLANE_SANDBOX` | 否 | `broker`（默认）或 `native` |
 | `SANDLANE_NATIVE_WORKDIR` | 是 | 工作根目录（绝对路径） |
-| `SANDLANE_NATIVE_OWNER_TENANT` / `_MEMBER` | 是 | 本机所有者；只执行其 Run |
+| `SANDLANE_NATIVE_OWNER_TENANT` / `_MEMBER` | 是 | 本机所有者；只执行其负责的 Run |
+| `SANDLANE_NATIVE_MEMBERS` | 否 | 本机服务的 Run 主体（逗号分隔成员 ID）；其他主体的 Run 在启动 CLI 前拒绝 |
+| `SANDLANE_NATIVE_WORKDIRS` | 否 | JSON 对象：成员 ID → 已存在目录的绝对路径，该主体的 Run 在此执行 |
+| `SANDLANE_NATIVE_PROCESS_LEDGER` | 否 | 记录 CLI 进程组的文件（绝对路径）；启动时停止上次被强杀残留的 CLI |
 | `SANDLANE_NATIVE_CODEX` / `SANDLANE_NATIVE_CLAUDE_CODE` | 至少一个 | 本机 CLI 绝对路径 |
 | `SANDLANE_NATIVE_DISABLED_MCP` | 否 | 追加停用的个人 MCP 名称（`purefect`、`purefect-client` 始终停用） |
 | `SANDLANE_NATIVE_CODEX_SANDBOX` | 否 | `read-only` / `workspace-write`（默认）/ `danger-full-access` |

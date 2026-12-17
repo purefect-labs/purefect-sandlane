@@ -26,11 +26,15 @@ export interface LocalRunnerConfig {
   readonly control_tenant: string;
   /** The machine's owner: only this member's Runs in this tenant start here. */
   readonly owner: { readonly tenant_id: string; readonly member_id: string };
-  /** Registered lanes, normally `local.<owner member id>`. */
+  /** Registered lanes, one per Run subject served: `local.<member id>` (the owner's own Runs, and
+   * each digital employee bound to this machine). The member IDs become the subjects served. */
   readonly lanes: readonly string[];
   /** Absolute path of purefect-client's `lib/purefect_client.js`. */
   readonly client_module: string;
   readonly workdir?: string;
+  /** A subject's own working directory (absolute, existing), keyed by member ID; the others work
+   * in `<workdir>/<tenant>/<member>`. */
+  readonly workdirs?: Readonly<Record<string, string>>;
   readonly codex?: string;
   readonly claude_code?: string;
   /** Further personal MCP servers to switch off (purefect and purefect-client always are). */
@@ -55,6 +59,7 @@ const KEYS = new Set([
   "lanes",
   "client_module",
   "workdir",
+  "workdirs",
   "codex",
   "claude_code",
   "disabled_mcp",
@@ -115,11 +120,28 @@ export function parseLocalRunnerConfig(value: unknown): LocalRunnerConfig {
     lanes.length < 1 ||
     lanes.length > 8 ||
     new Set(lanes).size !== lanes.length ||
-    !lanes.every(lane => typeof lane === "string" && LANE.test(lane))
+    !lanes.every(lane => typeof lane === "string" && LANE.test(lane) && laneMember(lane)) ||
+    new Set(lanes.map(laneMember)).size !== lanes.length
   )
     fail("lanes");
   absolute("client_module", false);
   absolute("workdir");
+  const workdirs = config.workdirs as Record<string, unknown> | undefined;
+  if (
+    workdirs !== undefined &&
+    (!workdirs ||
+      typeof workdirs !== "object" ||
+      Array.isArray(workdirs) ||
+      Object.keys(workdirs).length > 8 ||
+      !Object.entries(workdirs).every(
+        ([member, dir]) =>
+          (lanes as string[]).some(lane => laneMember(lane) === member) &&
+          typeof dir === "string" &&
+          path.isAbsolute(dir) &&
+          !dir.includes("\0")
+      ))
+  )
+    fail("workdirs");
   absolute("codex");
   absolute("claude_code");
   if (config.codex === undefined && config.claude_code === undefined) fail("codex or claude_code");
@@ -149,6 +171,12 @@ export function parseLocalRunnerConfig(value: unknown): LocalRunnerConfig {
   return Object.freeze({ ...(config as unknown as LocalRunnerConfig) });
 }
 
+/** The member a lane serves: its last segment, `local.<member id>`. */
+export function laneMember(lane: string): string | undefined {
+  const member = lane.slice(lane.lastIndexOf(".") + 1);
+  return lane.includes(".") && PLATFORM_ID.test(member) ? member : undefined;
+}
+
 /** Reads the configuration: a regular file (no symlink) owned by this user, mode 0600. */
 export async function readLocalRunnerConfig(file: string): Promise<LocalRunnerConfig> {
   const info = await lstat(file);
@@ -168,7 +196,11 @@ export async function readLocalRunnerConfig(file: string): Promise<LocalRunnerCo
 export function localRunnerEnv(
   config: LocalRunnerConfig,
   secret: string,
-  { workdir, runtimeId }: { workdir: string; runtimeId: string }
+  {
+    workdir,
+    runtimeId,
+    processLedger
+  }: { workdir: string; runtimeId: string; processLedger?: string }
 ): Record<string, string> {
   return {
     SANDLANE_SANDBOX: "native",
@@ -180,6 +212,11 @@ export function localRunnerEnv(
     SANDLANE_NATIVE_WORKDIR: workdir,
     SANDLANE_NATIVE_OWNER_TENANT: config.owner.tenant_id,
     SANDLANE_NATIVE_OWNER_MEMBER: config.owner.member_id,
+    SANDLANE_NATIVE_MEMBERS: config.lanes.map(laneMember).join(","),
+    ...(config.workdirs && Object.keys(config.workdirs).length
+      ? { SANDLANE_NATIVE_WORKDIRS: JSON.stringify(config.workdirs) }
+      : {}),
+    ...(processLedger ? { SANDLANE_NATIVE_PROCESS_LEDGER: processLedger } : {}),
     ...(config.codex ? { SANDLANE_NATIVE_CODEX: config.codex } : {}),
     ...(config.claude_code ? { SANDLANE_NATIVE_CLAUDE_CODE: config.claude_code } : {}),
     ...(config.disabled_mcp?.length
