@@ -14,7 +14,10 @@
  * limitations under the License.
  */
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -99,4 +102,27 @@ test("private deployment files are atomically replaced with mode 0600", async ()
   assert.equal(await readFile(file, "utf8"), "SANDLANE_BROKER_RELAY_BINDING={}\n");
   await privateWrite(file, 'SANDLANE_BROKER_RELAY_BINDING={"v":2}\n');
   assert.equal(await readFile(file, "utf8"), 'SANDLANE_BROKER_RELAY_BINDING={"v":2}\n');
+});
+
+test("deployment detects a one-shot init container after it exits", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "sandlane-init-test-"));
+  try {
+    await writeFile(path.join(directory, "runtime.env"), "SANDLANE_WORKER_IP=172.30.0.2\n");
+    await writeFile(path.join(directory, "docker"), `#!/bin/sh
+case "$*" in
+  *"ps -a -q init") printf '%s\\n' init-container ;;
+  *"ps -q init") exit 0 ;;
+  inspect*) printf '%s\\n' '{"Status":"exited","ExitCode":17}' ;;
+  *"config --quiet"|*"up -d --no-build --no-deps init relay") exit 0 ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+    const script = fileURLToPath(new URL("../scripts/sandlane-server.js", import.meta.url));
+    await assert.rejects(promisify(execFile)(process.execPath, [script, "init", "--config-dir", directory], {
+      env: { ...process.env, PATH: `${directory}${path.delimiter}${process.env.PATH}` },
+      timeout: 5_000
+    }), /init service exited with status 17/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
