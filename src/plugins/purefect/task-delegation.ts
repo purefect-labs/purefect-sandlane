@@ -609,8 +609,34 @@ export function reportArguments(
   return { status: status as (typeof TASK_REPORT_STATUSES)[number], summary };
 }
 
+/** Delegate only through the final successful report, never by parsing the answer. */
+export function assignments(value: unknown, ids: readonly string[]) {
+  if (!isObject(value) || value.assignments === undefined) return undefined;
+  const rows = value.assignments;
+  if (value.status !== "done" || !Array.isArray(rows) || !rows.length || rows.length > 5)
+    return null;
+  const seen = new Set<string>();
+  const result = [];
+  for (const row of rows) {
+    if (
+      !isObject(row) ||
+      typeof row.member_id !== "string" ||
+      !ids.includes(row.member_id) ||
+      seen.has(row.member_id) ||
+      typeof row.goal !== "string" ||
+      !row.goal.trim() ||
+      row.goal.length > 1000
+    )
+      return null;
+    seen.add(row.member_id);
+    result.push({ member_id: row.member_id, goal: row.goal.trim() });
+  }
+  return result;
+}
+
 function reportOffer(lease: Omit<Lease, "credentials">): ControlToolOffer | undefined {
   if (lease.run.source?.type !== "task") return undefined;
+  const ids = lease.run.input.delegate_ids ?? [];
   return Object.freeze({
     description: [
       "Report this task's result to the person who assigned it. Call it once when you finish the task (before your final answer); summary says what you did and what came of it.",
@@ -620,6 +646,26 @@ function reportOffer(lease: Omit<Lease, "credentials">): ControlToolOffer | unde
     inputSchema: Object.freeze({
       type: "object",
       properties: {
+        ...(ids.length
+          ? {
+              assignments: {
+                type: "array",
+                minItems: 1,
+                maxItems: 5,
+                description:
+                  "Optional one batch of subtasks. Use only with done. Wait for the platform to collect results.",
+                items: {
+                  type: "object",
+                  required: ["member_id", "goal"],
+                  additionalProperties: false,
+                  properties: {
+                    member_id: { type: "string", enum: [...ids] },
+                    goal: { type: "string", maxLength: 1000 }
+                  }
+                }
+              }
+            }
+          : {}),
         status: { type: "string", enum: [...TASK_REPORT_STATUSES] },
         summary: {
           type: "string",
@@ -632,7 +678,16 @@ function reportOffer(lease: Omit<Lease, "credentials">): ControlToolOffer | unde
     }),
     note: "这是同事派给你的任务，不是实时对话：按任务内容完成工作，过程中没有人回答你的问题。结束前必须调用一次 report_task 汇报结果（done / needs_input / failed），summary 写给派单人看；缺少信息无法继续时用 needs_input 说明需要什么。",
     async call(value: unknown, call: ControlToolCall): Promise<ControlToolResult> {
-      const checked = reportArguments(value);
+      const batch = assignments(value, ids);
+      if (batch === null)
+        return {
+          text: "Invalid or unauthorized assignments",
+          failed: true,
+          code: "invalid_argument"
+        };
+      const args = isObject(value) ? { ...value } : undefined;
+      if (args) delete args.assignments;
+      const checked = reportArguments(args);
       if ("problem" in checked)
         return {
           text: `Invalid arguments, not recorded: ${checked.problem}.`,
@@ -641,7 +696,11 @@ function reportOffer(lease: Omit<Lease, "credentials">): ControlToolOffer | unde
         };
       const accepted = call.report({
         type: TASK_REPORTED_EVENT,
-        data: { status: checked.status, summary: checked.summary }
+        data: {
+          status: checked.status,
+          summary: checked.summary,
+          ...(batch ? { assignments: batch } : {})
+        }
       });
       if (!accepted)
         return {

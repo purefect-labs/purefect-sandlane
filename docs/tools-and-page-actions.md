@@ -64,7 +64,7 @@ dynamic tool 路径已删除（Codex Driver 不再声明 `experimentalApi`、不
 - **顺序与上限**：同一 Run 的动作按调用顺序逐个执行（同时排队 ≤4 个，每个 Run ≤64 次）。
 - **超时**：每个动作（含排队）最多等 45 秒（lane 选项 `clientActionTimeoutMs`，上限 55 秒），到时回
   `failed/timeout`。MCP 请求对动作单独放宽到 58 秒；Codex `tool_timeout_sec=70`、Claude Code
-  `MCP_TOOL_TIMEOUT=70000`（两者已实测生效）。上限受 relay 的连接空闲超时（60 秒）约束，要更长须先调 relay。
+  `MCP_TOOL_TIMEOUT=70000`（两者已实测生效）。页面动作仍受自身 55 秒及 MCP 请求时限约束。
 - **回执**：浏览器回执经 Engine 校验后，Worker 再校验形状（≤32 KiB、`actionId` 一致、状态与错误码合法）；
   `VOID`、取消、租约丢失都转为 `failed/unavailable`。
 
@@ -107,8 +107,8 @@ dynamic tool 路径已删除（Codex Driver 不再声明 `experimentalApi`、不
   | 任务类 Run（无人在线，见“任务类 Run 的工具差异”）：不发送，立即判定 | 无人确认 | `CONFIRMATION_UNATTENDED` |
 
 - **时限**：等待复用页面动作的上限（`clientActionTimeoutMs`，默认 45 秒，含排队）。Run 有确认清单时，MCP 对网关工具的
-  请求也放宽到 58 秒（同页面动作），以免 relay 60 秒空闲超时切断连接。代价：用户在接近 45 秒时才允许，平台调用只剩
-  约 10 秒（受 58 秒请求时限和令牌有效期约束），超时结果为 UNKNOWN。要更长须先调 relay 与 CLI 的工具超时。
+  请求也放宽到 58 秒（同页面动作）。代价：用户在接近 45 秒时才允许，平台调用只剩
+  约 10 秒（受 58 秒请求时限和令牌有效期约束），超时结果为 UNKNOWN。要更长须同步调整动作、MCP 和 CLI 的工具超时。
 - **模型侧文案**：三个错误码分别说明“用户拒绝了 / 未在时限内确认 / 当前无法请求确认，调用未执行”，并要求如实告诉用户、
   不说成权限问题；拒绝后除非用户要求不再重试。lane 日志记 `TOOL_CONFIRMATION`（run、tool、outcome），不记参数。
 

@@ -216,7 +216,7 @@ Broker 只在 Linux 运行。镜像未配置、未固定 digest 或 harness 未�
 ```
 
 每项只能包含 `listenHost`、`listenPort`、`upstreamHost`、`upstreamPort`。Relay 只转发配置好的
-TCP 目的地，不读取 Run capability、Provider key 或 Purefect token。
+TCP 目的地，不读取 Run capability、Provider key 或 Purefect token。默认 TCP 空闲期限 10 分钟，绝对生命周期 31 分钟，覆盖长模型流和 Run 内连接复用；达到任一期限时断开。每地址连接数与每方向字节上限继续生效。限时关闭记 SANDLANE_RELAY_CONNECTION_EXPIRED 与连接关闭类别。
 
 ## 原生会话、状态面板与记忆
 

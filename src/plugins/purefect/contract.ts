@@ -392,6 +392,9 @@ export function parseLease(value: unknown, adjusted: LeaseAdjusted = () => {}): 
         ...(uiContext ? { ui_context: uiContext } : {}),
         ...(instructions ? { instructions } : {}),
         ...(mentions.length ? { mentions: Object.freeze(mentions) } : {}),
+        ...(Array.isArray(input.delegate_ids) && input.delegate_ids.length <= 30
+          ? { delegate_ids: Object.freeze(input.delegate_ids.map(item => id(item))) }
+          : {}),
         ...(scheduleSelf ? { schedule_self: scheduleSelf } : {})
       }),
       input_digest: digest

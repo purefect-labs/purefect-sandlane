@@ -129,6 +129,7 @@
                     }
                   }
                 },
+                "delegate_ids": { "type": "array", "maxItems": 30, "items": { "type": "string" }, "description": "协作本次执行可申请分工的数字员工 ID，缺省禁止分工" },
                 "schedule_self": {
                   "type": "object",
                   "required": ["member_id", "name"],
@@ -215,7 +216,7 @@
             "type": "object",
             "required": ["type"],
             "properties": {
-              "type": { "enum": ["assistant.message.delta", "runtime.item.started", "runtime.item.completed", "runtime.approval.denied", "plan.updated", "plan.delta", "task.reported"], "description": "task.reported 只接受 run.source.type=task 的 Run，data 为 {status: done|needs_input|failed, summary（≤2000，超长截断）}，其余字段丢弃；Run 成功结束时以最后一次回报回写任务" },
+              "type": { "enum": ["assistant.message.delta", "runtime.item.started", "runtime.item.completed", "runtime.approval.denied", "plan.updated", "plan.delta", "task.reported"], "description": "task.reported 只接受 run.source.type=task 的 Run，data 为 {status: done|needs_input|failed, summary（≤2000，超长截断）}，仅有 delegate_ids 的协作执行可附带 assignments（最多五项 member_id 与 goal），其余字段丢弃；Run 成功结束时以最后一次回报回写任务" },
               "data": { "type": "object" }
             }
           }

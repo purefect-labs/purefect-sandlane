@@ -67,6 +67,8 @@ export interface FrozenRunInput {
    * only when the user may schedule future or recurring work for it. It only allows proposing such
    * scheduled work for that employee; the control plane still decides and the user confirms. */
   readonly schedule_self?: Mention;
+  /** Frozen employee ids eligible for this one collaboration report. */
+  readonly delegate_ids?: readonly string[];
 }
 
 export interface Mention {

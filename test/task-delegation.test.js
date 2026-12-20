@@ -810,3 +810,19 @@ test("schedule_self: a malformed entry rejects the lease; it matches the contrac
   const input = schema.$defs.lease.properties.run.properties.input.properties;
   assert.deepEqual(input.schedule_self.required, ["member_id", "name"]);
 });
+
+test("only eligible task reports can request one bounded batch", async () => {
+  const tool = taskDelegationTools(async () => assert.fail("unexpected proposal"))[1];
+  const offer = ids => tool.offer(parseLease(rawLease({ source: { type: "task", ref: "7" } }, { delegate_ids: ids })));
+  const records = [];
+  const call = { report: event => Boolean(records.push(event)) };
+  const row = { member_id: "12", goal: "核对成本" };
+  const args = { status: "done", summary: "申请协助", assignments: [row] };
+  assert.equal(offer([]).inputSchema.properties.assignments, undefined);
+  assert.equal((await offer([]).call(args, call)).failed, true);
+  assert.equal((await offer(["11"]).call(args, call)).failed, true);
+  assert.equal((await offer(["12"]).call({ ...args, assignments: [row, row] }, call)).failed, true);
+  assert.equal((await offer(["12"]).call({ ...args, status: "failed" }, call)).failed, true);
+  await offer(["12"]).call(args, call);
+  assert.deepEqual(records, [{ type: "task.reported", data: args }]);
+});

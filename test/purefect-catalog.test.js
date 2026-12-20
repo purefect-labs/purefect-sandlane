@@ -84,8 +84,10 @@ test('every Purefect tool is installed: one generic API call (may write), the re
   const call = f.installed.adapter.tools[0];
   assert.match(call.description, /pf\.basis\.meta\.BaseMetaDomain::get_meta_summary \{type, code\}/);
   assert.match(call.inputSchema.properties.api_code.description, /BaseMetaDomain::get_meta_summary/);
-  assert.match(call.description, /read apis\/meta\/replace\.md/);
-  assert.doesNotMatch(call.description, /get_raw first/);
+  assert.match(call.description, /Read meta\/replace\.md/);
+  assert.match(call.description, /get_raw first/);
+  assert.match(call.description, /__page/);
+  assert.match(call.description, /FileStorage::upload with source_url/);
   assert.match(call.inputSchema.properties.api_code.description, /get_meta_summary/);
   assert.match(call.description, /list_api_docs then read_api_doc/);
   assert.deepEqual(Object.keys(call.inputSchema.properties), ['api_code', 'params', 'site']);
@@ -174,20 +176,21 @@ test('an oversized result completes with a note instead of a failure', async t =
 test('API docs: list and read markdown under apis/ only, bounded', async t => {
   const f = await fixture(t);
   const tree = await f.invoke('list_api_docs', {});
-  assert.match(tree, /replace\.md {2}-> {2}apis\/meta\/replace\.md/);
-  // The first "# " heading follows the file name, so a listing says what each file covers.
-  assert.match(tree, /login\.md — login {2}-> {2}apis\/auth\/login\.md/);
+  assert.match(tree, /^meta\/replace\.md$/m);
+  // A filtered listing includes the title; the all-module listing has only paths.
+  assert.match(tree, /^auth\/login\.md$/m);
+  assert.match(await f.invoke('list_api_docs', { module: 'auth' }), /auth\/login\.md — login/);
   assert.ok(!tree.includes('notes.txt'));
   const meta = await f.invoke('list_api_docs', { module: 'meta' });
   assert.ok(meta.includes('replace.md') && !meta.includes('login.md') && !meta.includes('big.md'));
   assert.equal(await f.invoke('read_api_doc', { path: 'meta/replace.md', start_line: 3, line_count: 2 }),
-    '[meta/replace.md lines 3-4 of 10]\nline 3\nline 4');
+    '[meta/replace.md lines 3-4 of 10]\nline 3\nline 4\n[Continue with start_line=5]');
   assert.match(await f.invoke('read_api_doc', { path: 'apis/auth/login.md' }), /# login$/);
   // Output stays under its byte budget; the model is told where to continue.
   const wide = await f.invoke('read_api_doc', { path: 'wide.md', line_count: 500 });
   assert.ok(Buffer.byteLength(wide) < 48_000);
-  assert.match(wide, /continue with start_line=\d+\]$/);
-  assert.deepEqual(f.audit.map(e => e.fields), [{}, { module: 'meta' }, { doc: 'meta/replace.md' },
+  assert.match(wide, /Continue with start_line=\d+\]$/);
+  assert.deepEqual(f.audit.map(e => e.fields), [{}, { module: 'auth' }, { module: 'meta' }, { doc: 'meta/replace.md' },
     { doc: 'apis/auth/login.md' }, { doc: 'wide.md' }]);
 });
 
