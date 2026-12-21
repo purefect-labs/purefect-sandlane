@@ -216,6 +216,7 @@ CLI 自带的系统提示）：
 | `SANDLANE_ENABLED_TOOLS` | 全部：`purefect_call,find_meta,describe_meta,list_api_docs,read_api_doc,search_api_docs,read_skill,workspace_action,propose_task,report_task` | 逗号分隔，用于收紧。去掉 `workspace_action` 即不提供页面动作，去掉 `propose_task` / `report_task` 即不提供会话内委派；至少保留一个网关工具；未知名称启动失败 |
 | `PUREFECT_CLIENT_MODULE` | 必填 | 受管 PurefectClient 模块绝对路径 |
 | `PUREFECT_API_DOCS_DIR` | 可选 | 显式挂载的只读 API 内容包目录，必须是绝对路径；省略时使用客户端相邻的 `apis/` |
+| `PUREFECT_API_DOCS_DIGEST` | 可选 | 内容快照 SHA-256，启动时校验，摘要不一致则拒绝启动 |
 | `PUREFECT_INSTRUCTION_PROFILE` | `default` | `business` 时追加上述指令 |
 | Engine `purefect.ai.run.workspace-operations` | 全部 9 种 | 收紧页面动作操作（浏览器据此声明） |
 | Engine `purefect.ai.run.confirm-api-codes` | 空 | 需要用户确认后才执行的接口编码（`*` 通配，≤200 项），见“审批桥接” |

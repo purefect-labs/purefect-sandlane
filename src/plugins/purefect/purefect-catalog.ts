@@ -20,6 +20,7 @@
 import { constants } from "node:fs";
 import { open, readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
+import { createRequire } from "node:module";
 import { ToolCallFailed, ToolGatewayError, type ConfirmPrompt } from "../../spi/tool-provider.js";
 import {
   ManagedPurefectAdapter,
@@ -388,7 +389,43 @@ function readSkill(): PurefectTool {
 
 /** Read-only access to one documentation directory (purefect-client `apis/`): markdown files only,
  * no path outside the directory (symbolic links included), bounded file and output sizes. */
-export class ApiDocs {
+export interface GuideProvider {
+  list(module?: string): Promise<string>;
+  read(docPath: string, startLine?: number, lineCount?: number): Promise<string>;
+  search(query: string, module?: string, limit?: number): Promise<unknown[]>;
+}
+
+/** Load the client's shared provider when available. Older client deployments keep the legacy reader. */
+export async function openGuideProvider(clientModule: string, directory: string, digest?: string): Promise<GuideProvider> {
+  const require = createRequire(import.meta.url);
+  const providerPath = path.resolve(path.dirname(clientModule), "guide_provider.js");
+  let resolved: string;
+  try {
+    resolved = require.resolve(providerPath);
+  } catch {
+    if (digest !== undefined) throw new Error("Document digest requires guide provider v1");
+    return ApiDocs.open(directory);
+  }
+  const provider = require(resolved);
+  if (provider.VERSION !== 1 || typeof provider.openGuideProvider !== "function")
+    throw new Error("Unsupported guide provider version");
+  const snapshot = provider.openGuideProvider(directory, { digest });
+  const invoke = async <T>(call: () => T): Promise<T> => {
+    try {
+      return call();
+    } catch (error) {
+      const code = (error as { code?: string })?.code;
+      throw new ToolCallFailed(code && /^DOC_[A-Z_]+$/.test(code) ? code : "DOC_READ_FAILED", true);
+    }
+  };
+  return {
+    list: module => invoke(() => snapshot.list(module)),
+    read: (doc, start, count) => invoke(() => snapshot.read(doc, start, count)),
+    search: (query, module, limit) => invoke(() => snapshot.search(query, module, limit))
+  };
+}
+
+export class ApiDocs implements GuideProvider {
   private constructor(private readonly root: string) {}
 
   static async open(directory: string): Promise<ApiDocs> {
@@ -522,7 +559,7 @@ export class ApiDocs {
   }
 }
 
-function listApiDocs(docs: ApiDocs): PurefectTool {
+function listApiDocs(docs: GuideProvider): PurefectTool {
   return {
     alias: LIST_API_DOCS,
     version: 1,
@@ -552,7 +589,7 @@ function listApiDocs(docs: ApiDocs): PurefectTool {
   };
 }
 
-function readApiDoc(docs: ApiDocs): PurefectTool {
+function readApiDoc(docs: GuideProvider): PurefectTool {
   return {
     alias: READ_API_DOC,
     version: 1,
@@ -604,7 +641,7 @@ function readApiDoc(docs: ApiDocs): PurefectTool {
   };
 }
 
-function searchApiDocs(docs: ApiDocs): PurefectTool {
+function searchApiDocs(docs: GuideProvider): PurefectTool {
   return {
     alias: SEARCH_API_DOCS,
     version: 1,
@@ -640,7 +677,7 @@ export interface PurefectDeploymentConfig {
   targetRef: string;
   targetVersion: number;
   /** purefect-client's `apis/` directory (see apiDocsDirectory). */
-  docs: ApiDocs;
+  docs: GuideProvider;
 }
 
 /** Instantiates the adapter with every Purefect tool. The public inventory omits endpoint/tenant

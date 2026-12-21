@@ -35,7 +35,8 @@ import { loadMcpToolProvider, combineToolProviders } from "../plugins/mcp/provid
 import { PapiControlPlane } from "../plugins/purefect/control-plane.js";
 import type { ManagedPurefectClientFactory } from "../plugins/purefect/purefect-adapter.js";
 import {
-  ApiDocs,
+  type GuideProvider,
+  openGuideProvider,
   apiDocsDirectory,
   installPurefectTools,
   PUREFECT_NATIVE_TOOL_SERVER,
@@ -342,13 +343,13 @@ async function main(): Promise<void> {
   ) => ReturnType<ManagedPurefectClientFactory>;
   if (typeof ManagedClient !== "function") throw new Error("Invalid managed client export");
   // purefect-client ships its API documentation beside its module (apis/).
-  let docs: ApiDocs;
+  let docs: GuideProvider;
   const docsDirectory = env.PUREFECT_API_DOCS_DIR
     ? env.PUREFECT_API_DOCS_DIR
     : apiDocsDirectory(module);
   if (!isAbsolute(docsDirectory)) throw new Error("PUREFECT_API_DOCS_DIR must be absolute");
   try {
-    docs = await ApiDocs.open(docsDirectory);
+    docs = await openGuideProvider(module, docsDirectory, env.PUREFECT_API_DOCS_DIGEST || undefined);
   } catch {
     throw new Error("Purefect API docs directory unavailable");
   }
