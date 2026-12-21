@@ -13,6 +13,8 @@
 | 工具 | 只读 | 说明 |
 | --- | --- | --- |
 | `purefect_call` | 否 | 调用任意平台 API：`api_code`（`{domain}::{method}`）、`params`（对象，≤32 KB）、可选 `site`（同租户另一站点，由平台校验）。以 managed 模式的 purefect-client、执行人令牌调用，不重试、不刷新令牌。描述沿用 purefect-client MCP（含 `MetaManager::replace` 全量替换铁律） |
+| `find_meta` | 是 | 按 code/name 关键词查找当前身份可见的 Meta，返回最多 20 项定位信息。拿到 `type/code` 后用 `describe_meta` |
+| `describe_meta` | 是 | 按 `type/code` 返回紧凑运行态描述。Service 默认读取 `schema.in/out`，需要完整定义时传 `detail=full` |
 | `list_api_docs` | 是 | 列出 purefect-client `apis/` 下的 Markdown 文档，可按模块过滤 |
 | `read_api_doc` | 是 | 分页读取一篇文档（`start_line`、`line_count` ≤500） |
 | `workspace_action` | 否 | 页面动作（见下文）；只在本轮提供时出现 |

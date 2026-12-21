@@ -22,6 +22,7 @@ import { ToolGateway } from '../dist/gateway/tool/gateway.js';
 import {
   ApiDocs,
   DESCRIBE_META,
+  FIND_META,
   apiDocsDirectory,
   installPurefectTools,
   PUREFECT_TOOL_NAMES
@@ -73,11 +74,12 @@ async function fixture(t, respond = (api, params) => ({ success: true, data: { a
   return { installed, gateway, invoke, reads, requests, receipts, audit };
 }
 
-test('every Purefect tool is installed: generic call, metadata description, docs and read_skill', async t => {
+test('every Purefect tool is installed: generic call, metadata search and description, docs and read_skill', async t => {
   const f = await fixture(t);
   assert.deepEqual(f.installed.adapter.tools.map(tool => [tool.alias, tool.readOnly]),
-    [['purefect_call', false], ['describe_meta', true], ['list_api_docs', true], ['read_api_doc', true], ['read_skill', true]]);
-  assert.deepEqual(PUREFECT_TOOL_NAMES, ['purefect_call', 'describe_meta', 'list_api_docs', 'read_api_doc', 'read_skill']);
+    [['purefect_call', false], ['find_meta', true], ['describe_meta', true], ['list_api_docs', true], ['read_api_doc', true], ['read_skill', true]]);
+  assert.deepEqual(PUREFECT_TOOL_NAMES, ['purefect_call', 'find_meta', 'describe_meta', 'list_api_docs', 'read_api_doc', 'read_skill']);
+  assert.equal(FIND_META, 'find_meta');
   assert.equal(DESCRIBE_META, 'describe_meta');
   assert.ok(Object.isFrozen(f.installed.inventory.targets[0].tools[0]));
   assert.ok(!JSON.stringify(f.installed.inventory).includes(config.gateway));
@@ -94,6 +96,16 @@ test('every Purefect tool is installed: generic call, metadata description, docs
   assert.match(call.description, /list_api_docs then read_api_doc/);
   assert.deepEqual(Object.keys(call.inputSchema.properties), ['api_code', 'params', 'site']);
   assert.equal(apiDocsDirectory('/opt/purefect-client/lib/purefect_client.js'), '/opt/purefect-client/apis');
+});
+
+test('find_meta locates visible Meta and returns a compact locator', async t => {
+  const f = await fixture(t, (api, params) => api.endsWith('BaseMetaDomain::find_meta')
+    ? { data: [{ type: 'service', code: 'demo.OrderDomain::create', name: '创建订单', module: 'demo' }] }
+    : { api, params });
+  const result = await f.invoke('find_meta', { query: '订单', type: 'service' });
+  assert.deepEqual(result, [{ type: 'service', code: 'demo.OrderDomain::create', name: '创建订单', module: 'demo' }]);
+  assert.equal(f.requests.at(-1).api, 'pf.basis.meta.BaseMetaDomain::find_meta');
+  assert.deepEqual(f.requests.at(-1).params, { query: '订单', type: 'service' });
 });
 
 test('describe_meta returns the compact Service contract through the managed client', async t => {
