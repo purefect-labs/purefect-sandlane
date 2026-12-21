@@ -19,7 +19,7 @@
  * CLI's default system prompt. */
 import type { ContextProvider, TurnContext, TurnRequest } from "../../spi/context.js";
 import type { ClientActionTool } from "../../spi/control-plane.js";
-import { DESCRIBE_META, FIND_META, LIST_API_DOCS, PUREFECT_CALL, READ_API_DOC, READ_SKILL } from "./purefect-catalog.js";
+import { DESCRIBE_META, FIND_META, LIST_API_DOCS, PUREFECT_CALL, READ_API_DOC, READ_SKILL, SEARCH_API_DOCS } from "./purefect-catalog.js";
 import { interactionOps, uiContextOf, workspaceInstructions } from "./workspace-interaction.js";
 
 export interface PurefectContextOptions {
@@ -61,7 +61,7 @@ export function apiInstructions(
   return [
     `Purefect platform APIs: ${PUREFECT_CALL} calls any platform API as the current user, with that user's own permissions; the platform decides what is allowed.`,
     docs
-      ? `When unsure of an api_code or its parameters, find it with ${LIST_API_DOCS} and ${READ_API_DOC} before calling.`
+      ? `When unsure of an api_code or its parameters, search with ${SEARCH_API_DOCS}; use ${LIST_API_DOCS} and ${READ_API_DOC} before calling, and read the selected document with ${READ_API_DOC}.`
       : "Use only api_codes and parameters you are sure of.",
     `Finding capabilities: APIs hang on Domains. Read a Domain's runtime members with ${PUREFECT_CALL} pf.basis.meta.BaseMetaDomain::get_meta_summary {"type":"domain","code":...} (inherited members included); members of type service are called as Domain::member, nested members of type domain as Domain::member::service, and remarks describe parameters. The summary is compact: use it first and as the default. Call pf.basis.meta.BaseMetaDomain::get_meta {"type":...,"code":...} (full definition, much larger) only for the one object whose fields or parameters the summary does not show. Do not read through pf.designer.meta.MetaManager: it is the developer entry (get_raw, get_raw_summary, quick_search, create, replace), extends BaseMetaDomain and needs designer permission, which ordinary users usually lack. The current user's own capabilities (profile, permissions, agent tokens, my mailbox/mail, settings) are members of pf.basis.user.UserDomain: start there for anything "mine". Before saying a capability does not exist, check that Domain and related Domains with synonyms.`,
     ...(describe ? [describe] : []),

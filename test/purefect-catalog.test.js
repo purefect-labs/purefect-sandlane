@@ -23,6 +23,7 @@ import {
   ApiDocs,
   DESCRIBE_META,
   FIND_META,
+  SEARCH_API_DOCS,
   apiDocsDirectory,
   installPurefectTools,
   PUREFECT_TOOL_NAMES
@@ -77,10 +78,11 @@ async function fixture(t, respond = (api, params) => ({ success: true, data: { a
 test('every Purefect tool is installed: generic call, metadata search and description, docs and read_skill', async t => {
   const f = await fixture(t);
   assert.deepEqual(f.installed.adapter.tools.map(tool => [tool.alias, tool.readOnly]),
-    [['purefect_call', false], ['find_meta', true], ['describe_meta', true], ['list_api_docs', true], ['read_api_doc', true], ['read_skill', true]]);
-  assert.deepEqual(PUREFECT_TOOL_NAMES, ['purefect_call', 'find_meta', 'describe_meta', 'list_api_docs', 'read_api_doc', 'read_skill']);
+    [['purefect_call', false], ['find_meta', true], ['describe_meta', true], ['list_api_docs', true], ['read_api_doc', true], ['search_api_docs', true], ['read_skill', true]]);
+  assert.deepEqual(PUREFECT_TOOL_NAMES, ['purefect_call', 'find_meta', 'describe_meta', 'list_api_docs', 'read_api_doc', 'search_api_docs', 'read_skill']);
   assert.equal(FIND_META, 'find_meta');
   assert.equal(DESCRIBE_META, 'describe_meta');
+  assert.equal(SEARCH_API_DOCS, 'search_api_docs');
   assert.ok(Object.isFrozen(f.installed.inventory.targets[0].tools[0]));
   assert.ok(!JSON.stringify(f.installed.inventory).includes(config.gateway));
   // Business runs read metadata through BaseMetaDomain (open to members), not the designer entry;
@@ -212,6 +214,8 @@ test('API docs: list and read markdown under apis/ only, bounded', async t => {
   assert.ok(!tree.includes('notes.txt'));
   const meta = await f.invoke('list_api_docs', { module: 'meta' });
   assert.ok(meta.includes('replace.md') && !meta.includes('login.md') && !meta.includes('big.md'));
+  const search = await f.invoke('search_api_docs', { query: 'replace', module: 'meta' });
+  assert.ok(search.some(item => item.path === 'meta/replace.md'));
   assert.equal(await f.invoke('read_api_doc', { path: 'meta/replace.md', start_line: 3, line_count: 2 }),
     '[meta/replace.md lines 3-4 of 10]\nline 3\nline 4\n[Continue with start_line=5]');
   assert.match(await f.invoke('read_api_doc', { path: 'apis/auth/login.md' }), /# login$/);
@@ -219,7 +223,7 @@ test('API docs: list and read markdown under apis/ only, bounded', async t => {
   const wide = await f.invoke('read_api_doc', { path: 'wide.md', line_count: 500 });
   assert.ok(Buffer.byteLength(wide) < 48_000);
   assert.match(wide, /Continue with start_line=\d+\]$/);
-  assert.deepEqual(f.audit.map(e => e.fields), [{}, { module: 'auth' }, { module: 'meta' }, { doc: 'meta/replace.md' },
+  assert.deepEqual(f.audit.map(e => e.fields), [{}, { module: 'auth' }, { module: 'meta' }, { query: 'replace' }, { doc: 'meta/replace.md' },
     { doc: 'apis/auth/login.md' }, { doc: 'wide.md' }]);
 });
 

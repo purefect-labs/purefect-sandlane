@@ -17,6 +17,7 @@
 | `describe_meta` | 是 | 按 `type/code` 返回紧凑运行态描述。Service 默认读取 `schema.in/out`，需要完整定义时传 `detail=full` |
 | `list_api_docs` | 是 | 列出 purefect-client `apis/` 下的 Markdown 文档，可按模块过滤 |
 | `read_api_doc` | 是 | 分页读取一篇文档（`start_line`、`line_count` ≤500） |
+| `search_api_docs` | 是 | 按路径、标题和章节搜索文档，返回紧凑定位结果，再用 `read_api_doc` 读取 |
 | `workspace_action` | 否 | 页面动作（见下文）；只在本轮提供时出现 |
 | `propose_task` | 否 | 会话内委派：把事情交给本条消息 @ 的成员（见下文）；只在对话类 Run、有提及成员时出现 |
 | `report_task` | 否 | 任务类 Run 向派单人回报结果（见下文）；只在任务类 Run 出现 |
@@ -212,7 +213,7 @@ CLI 自带的系统提示）：
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `SANDLANE_ENABLED_TOOLS` | 全部：`purefect_call,list_api_docs,read_api_doc,read_skill,workspace_action,propose_task,report_task` | 逗号分隔，用于收紧。去掉 `workspace_action` 即不提供页面动作，去掉 `propose_task` / `report_task` 即不提供会话内委派；至少保留一个网关工具；未知名称启动失败 |
+| `SANDLANE_ENABLED_TOOLS` | 全部：`purefect_call,find_meta,describe_meta,list_api_docs,read_api_doc,search_api_docs,read_skill,workspace_action,propose_task,report_task` | 逗号分隔，用于收紧。去掉 `workspace_action` 即不提供页面动作，去掉 `propose_task` / `report_task` 即不提供会话内委派；至少保留一个网关工具；未知名称启动失败 |
 | `PUREFECT_CLIENT_MODULE` | 必填 | 受管 PurefectClient 模块绝对路径；文档目录取其 `../apis` |
 | `PUREFECT_INSTRUCTION_PROFILE` | `default` | `business` 时追加上述指令 |
 | Engine `purefect.ai.run.workspace-operations` | 全部 9 种 | 收紧页面动作操作（浏览器据此声明） |

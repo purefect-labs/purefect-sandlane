@@ -16,7 +16,7 @@
 /** The Purefect tools, equivalent to the purefect-client MCP server in managed mode:
  * `purefect_call` calls any platform API as the Run owner (the platform decides what that user
  * may do), `find_meta` locates visible runtime Meta, `describe_meta` reads a compact runtime Meta view, and `list_api_docs` /
- * `read_api_doc` read the API documentation shipped with purefect-client. */
+ * `read_api_doc` and `search_api_docs` read the API documentation shipped with purefect-client. */
 import { constants } from "node:fs";
 import { open, readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
@@ -37,6 +37,7 @@ export const FIND_META = "find_meta";
 export const DESCRIBE_META = "describe_meta";
 export const LIST_API_DOCS = "list_api_docs";
 export const READ_API_DOC = "read_api_doc";
+export const SEARCH_API_DOCS = "search_api_docs";
 export const READ_SKILL = "read_skill";
 export const PUREFECT_TOOL_NAMES: readonly string[] = Object.freeze([
   PUREFECT_CALL,
@@ -44,6 +45,7 @@ export const PUREFECT_TOOL_NAMES: readonly string[] = Object.freeze([
   DESCRIBE_META,
   LIST_API_DOCS,
   READ_API_DOC,
+  SEARCH_API_DOCS,
   READ_SKILL
 ]);
 /** The platform service read_skill calls with the Run owner's token; it serves only the skills
@@ -169,6 +171,8 @@ const listDescription =
 
 const readDescription =
   "Read Markdown under apis/ by relative path. The header reports line range and total; follow start_line when more remains.";
+const searchDescription =
+  "Search API docs by path, title, or heading. Returns compact matches with line ranges; read selected sections with read_api_doc.";
 
 const describeDescription = [
   "Read a compact runtime Meta description for a model, domain, page, or service.",
@@ -476,6 +480,46 @@ export class ApiDocs {
     const more = last < lines.length ? `\n[Continue with start_line=${last + 1}]` : "";
     return `[${relative} lines ${startLine}-${Math.min(last, lines.length)} of ${lines.length}]\n${selected.join("\n")}${more}`;
   }
+
+  /** Compact path/title/heading search. The body is never returned. */
+  async search(query: string, module?: string, limit = 10): Promise<unknown[]> {
+    const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const files: string[] = [];
+    const walk = async (dir: string, depth: number): Promise<void> => {
+      if (depth > DOC_DEPTH_LIMIT) return;
+      const items = (await readdir(dir, { withFileTypes: true })).sort((a, b) =>
+        a.name < b.name ? -1 : a.name > b.name ? 1 : 0
+      );
+      for (const item of items) {
+        if (item.name.startsWith(".")) continue;
+        const full = path.join(dir, item.name);
+        if (item.isDirectory()) {
+          if (module === undefined || depth !== 0 || item.name === module) await walk(full, depth + 1);
+        } else if (item.isFile() && item.name.endsWith(".md") && (module === undefined || depth !== 0)) {
+          files.push(full);
+        }
+      }
+    };
+    await walk(this.root, 0);
+    const matches = [];
+    for (const file of files) {
+      const lines = (await readTextFile(file)).split(/\r?\n/);
+      const headings = lines.flatMap((line, index) => {
+        const match = /^#{1,6}\s+(.+)$/.exec(line);
+        return match ? [{ title: match[1]!.trim(), line: index + 1 }] : [];
+      });
+      const relative = path.relative(this.root, file).split(path.sep).join("/");
+      const title = headings[0]?.title ?? relative;
+      const haystack = `${relative}\n${lines.join("\n")}`.toLowerCase();
+      if (!terms.every(term => haystack.includes(term))) continue;
+      const matchingHeadings = headings.filter(item => terms.some(term => item.title.toLowerCase().includes(term))).slice(0, 5);
+      const score = terms.reduce((total, term) => total + (relative.toLowerCase().includes(term) ? 4 : 0) +
+        (title.toLowerCase().includes(term) ? 3 : 0) + (haystack.includes(term) ? 1 : 0), 0);
+      matches.push({ path: relative, title, ...(matchingHeadings.length ? { headings: matchingHeadings } : {}), score });
+    }
+    return matches.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path)).slice(0, limit)
+      .map(({ score, ...result }) => result);
+  }
 }
 
 function listApiDocs(docs: ApiDocs): PurefectTool {
@@ -560,6 +604,34 @@ function readApiDoc(docs: ApiDocs): PurefectTool {
   };
 }
 
+function searchApiDocs(docs: ApiDocs): PurefectTool {
+  return {
+    alias: SEARCH_API_DOCS,
+    version: 1,
+    readOnly: true,
+    description: searchDescription,
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", maxLength: 128, description: "Words or API terms to find in doc paths, titles, and headings." },
+        module: { type: "string", maxLength: 128, description: "Optional top-level module filter." },
+        limit: { type: "integer", minimum: 1, maximum: 20, description: "Maximum matches, default 10." }
+      },
+      required: ["query"],
+      additionalProperties: false
+    },
+    validateParams(params) {
+      keys(params, ["query", "module", "limit"]);
+      if (typeof params.query !== "string" || !params.query.trim() || params.query.length > 128) invalid();
+      if (params.module !== undefined && (typeof params.module !== "string" || !MODULE.test(params.module))) invalid();
+      if (params.limit !== undefined && (!Number.isSafeInteger(params.limit) || Number(params.limit) < 1 || Number(params.limit) > 20)) invalid();
+    },
+    summarize: params => ({ query: String(params.query) }),
+    call: async params => docs.search(String(params.query), typeof params.module === "string" ? params.module : undefined,
+      params.limit === undefined ? 10 : Number(params.limit))
+  };
+}
+
 export interface PurefectDeploymentConfig {
   gateway: string;
   /** MCP server name the tools are registered under; the tool gateway's deployment must use the
@@ -577,7 +649,7 @@ export function installPurefectTools(
   config: PurefectDeploymentConfig,
   factory: ManagedPurefectClientFactory
 ) {
-  const tools = [purefectCall(), findMeta(), describeMeta(), listApiDocs(config.docs), readApiDoc(config.docs), readSkill()];
+  const tools = [purefectCall(), findMeta(), describeMeta(), listApiDocs(config.docs), readApiDoc(config.docs), searchApiDocs(config.docs), readSkill()];
   const adapter = new ManagedPurefectAdapter(config.gateway, tools, factory, {
     serverId: config.serverId ?? PUREFECT_TOOL_SERVER,
     targetRef: config.targetRef,
@@ -620,5 +692,16 @@ async function headingOf(file: string): Promise<string | undefined> {
     }
   } catch {
     return undefined;
+  }
+}
+
+async function readTextFile(file: string): Promise<string> {
+  const handle = await open(file, "r");
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.size > DOC_FILE_LIMIT) throw new ToolCallFailed("DOC_TOO_LARGE", true);
+    return await handle.readFile("utf8");
+  } finally {
+    await handle.close();
   }
 }
