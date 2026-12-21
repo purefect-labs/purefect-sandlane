@@ -506,7 +506,7 @@ export class ApiDocs {
       const lines = (await readTextFile(file)).split(/\r?\n/);
       const headings = lines.flatMap((line, index) => {
         const match = /^#{1,6}\s+(.+)$/.exec(line);
-        return match ? [{ title: match[1]!.trim(), line: index + 1 }] : [];
+        return match ? [{ title: match[1]!.trim().slice(0, 200), line: index + 1 }] : [];
       });
       const relative = path.relative(this.root, file).split(path.sep).join("/");
       const title = headings[0]?.title ?? relative;
