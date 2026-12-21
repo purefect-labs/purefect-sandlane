@@ -19,7 +19,7 @@
  * CLI's default system prompt. */
 import type { ContextProvider, TurnContext, TurnRequest } from "../../spi/context.js";
 import type { ClientActionTool } from "../../spi/control-plane.js";
-import { LIST_API_DOCS, PUREFECT_CALL, READ_API_DOC, READ_SKILL } from "./purefect-catalog.js";
+import { DESCRIBE_META, LIST_API_DOCS, PUREFECT_CALL, READ_API_DOC, READ_SKILL } from "./purefect-catalog.js";
 import { interactionOps, uiContextOf, workspaceInstructions } from "./workspace-interaction.js";
 
 export interface PurefectContextOptions {
@@ -47,6 +47,9 @@ export function apiInstructions(
     : undefined;
   if (!enabledTools.includes(PUREFECT_CALL)) return skills;
   const docs = enabledTools.includes(LIST_API_DOCS) && enabledTools.includes(READ_API_DOC);
+  const describe = enabledTools.includes(DESCRIBE_META)
+    ? `Known Meta codes should use ${DESCRIBE_META} with {type, code}; Service uses detail=contract for schema.in/out, other types default to a compact summary, and detail=full is only for the one definition that needs exact nodes, bindings or constraints.`
+    : undefined;
   const listed = confirmApiCodes.slice(0, LISTED_PATTERNS).join(", ");
   const more =
     confirmApiCodes.length > LISTED_PATTERNS
@@ -58,6 +61,7 @@ export function apiInstructions(
       ? `When unsure of an api_code or its parameters, find it with ${LIST_API_DOCS} and ${READ_API_DOC} before calling.`
       : "Use only api_codes and parameters you are sure of.",
     `Finding capabilities: APIs hang on Domains. Read a Domain's runtime members with ${PUREFECT_CALL} pf.basis.meta.BaseMetaDomain::get_meta_summary {"type":"domain","code":...} (inherited members included); members of type service are called as Domain::member, nested members of type domain as Domain::member::service, and remarks describe parameters. The summary is compact: use it first and as the default. Call pf.basis.meta.BaseMetaDomain::get_meta {"type":...,"code":...} (full definition, much larger) only for the one object whose fields or parameters the summary does not show. Do not read through pf.designer.meta.MetaManager: it is the developer entry (get_raw, get_raw_summary, quick_search, create, replace), extends BaseMetaDomain and needs designer permission, which ordinary users usually lack. The current user's own capabilities (profile, permissions, agent tokens, my mailbox/mail, settings) are members of pf.basis.user.UserDomain: start there for anything "mine". Before saying a capability does not exist, check that Domain and related Domains with synonyms.`,
+    ...(describe ? [describe] : []),
     "Files and images: file/image fields and attachment url fields accept a pf-file:// reference or a plain http(s) link, which is stored as-is (not hosted; it stays valid only while the source keeps it). If the field rejects links (file_setting.allow_external_url=false) or the user wants the platform to keep a copy, upload it with pf.basis.tools.file.FileStorage::upload {source_url, model_code, field_code} (the server downloads it), then write the returned file_ref.",
     "Before a call that creates, changes or deletes data, make sure the user asked for that change, then report what changed. If a call is denied or fails, say so; do not repeat the same request unchanged.",
     ...(confirmApiCodes.length && unattended
