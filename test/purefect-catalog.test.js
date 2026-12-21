@@ -21,6 +21,7 @@ import path from 'node:path';
 import { ToolGateway } from '../dist/gateway/tool/gateway.js';
 import {
   ApiDocs,
+  DESCRIBE_META,
   apiDocsDirectory,
   installPurefectTools,
   PUREFECT_TOOL_NAMES
@@ -72,11 +73,12 @@ async function fixture(t, respond = (api, params) => ({ success: true, data: { a
   return { installed, gateway, invoke, reads, requests, receipts, audit };
 }
 
-test('every Purefect tool is installed: one generic API call (may write), the read-only docs and read_skill', async t => {
+test('every Purefect tool is installed: generic call, metadata description, docs and read_skill', async t => {
   const f = await fixture(t);
   assert.deepEqual(f.installed.adapter.tools.map(tool => [tool.alias, tool.readOnly]),
-    [['purefect_call', false], ['list_api_docs', true], ['read_api_doc', true], ['read_skill', true]]);
-  assert.deepEqual(PUREFECT_TOOL_NAMES, ['purefect_call', 'list_api_docs', 'read_api_doc', 'read_skill']);
+    [['purefect_call', false], ['describe_meta', true], ['list_api_docs', true], ['read_api_doc', true], ['read_skill', true]]);
+  assert.deepEqual(PUREFECT_TOOL_NAMES, ['purefect_call', 'describe_meta', 'list_api_docs', 'read_api_doc', 'read_skill']);
+  assert.equal(DESCRIBE_META, 'describe_meta');
   assert.ok(Object.isFrozen(f.installed.inventory.targets[0].tools[0]));
   assert.ok(!JSON.stringify(f.installed.inventory).includes(config.gateway));
   // Business runs read metadata through BaseMetaDomain (open to members), not the designer entry;
@@ -92,6 +94,21 @@ test('every Purefect tool is installed: one generic API call (may write), the re
   assert.match(call.description, /list_api_docs then read_api_doc/);
   assert.deepEqual(Object.keys(call.inputSchema.properties), ['api_code', 'params', 'site']);
   assert.equal(apiDocsDirectory('/opt/purefect-client/lib/purefect_client.js'), '/opt/purefect-client/apis');
+});
+
+test('describe_meta returns the compact Service contract through the managed client', async t => {
+  const f = await fixture(t, (api, params) => api.endsWith('BaseMetaDomain::get_meta')
+    ? { data: { descriptors: { _name: 'Demo' }, schema: {
+      in: [{ code: 'id', required: true }],
+      out: [{ code: 'item', model: 'demo.model', settings: { select: ['id', 'name'] } }],
+      nodes: [{ code: 'internal', settings: { secret: true } }]
+    } } }
+    : { api, params });
+  const result = await f.invoke('describe_meta', { type: 'service', code: 'demo.service' });
+  assert.deepEqual(result.contract.in, [{ code: 'id', required: true }]);
+  assert.deepEqual(result.contract.out, [{ code: 'item', model: 'demo.model', settings: { select: ['id', 'name'] } }]);
+  assert.equal(result.contract.source, 'schema');
+  assert.equal(f.requests.at(-1).api, 'pf.basis.meta.BaseMetaDomain::get_meta');
 });
 
 test('read_skill asks the platform for one skill of this Run with the Run owner\'s token', async t => {

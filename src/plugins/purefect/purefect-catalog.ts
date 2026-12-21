@@ -15,8 +15,8 @@
  */
 /** The Purefect tools, equivalent to the purefect-client MCP server in managed mode:
  * `purefect_call` calls any platform API as the Run owner (the platform decides what that user
- * may do), `list_api_docs` / `read_api_doc` read the API documentation shipped with
- * purefect-client. Descriptions follow purefect-client's own. */
+ * may do), `describe_meta` reads a compact runtime Meta view, and `list_api_docs` /
+ * `read_api_doc` read the API documentation shipped with purefect-client. */
 import { constants } from "node:fs";
 import { open, readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
@@ -33,11 +33,13 @@ export const PUREFECT_TOOL_SERVER = "purefect";
  * already have a personal server named `purefect`, which is switched off for the Run. */
 export const PUREFECT_NATIVE_TOOL_SERVER = "purefect-run";
 export const PUREFECT_CALL = "purefect_call";
+export const DESCRIBE_META = "describe_meta";
 export const LIST_API_DOCS = "list_api_docs";
 export const READ_API_DOC = "read_api_doc";
 export const READ_SKILL = "read_skill";
 export const PUREFECT_TOOL_NAMES: readonly string[] = Object.freeze([
   PUREFECT_CALL,
+  DESCRIBE_META,
   LIST_API_DOCS,
   READ_API_DOC,
   READ_SKILL
@@ -165,6 +167,87 @@ const listDescription =
 
 const readDescription =
   "Read Markdown under apis/ by relative path. The header reports line range and total; follow start_line when more remains.";
+
+const describeDescription = [
+  "Read a compact runtime Meta description for a model, domain, page, or service.",
+  'Use type="service" with detail="contract" to get schema.in/out, model references, fields, and select settings.',
+  "The result follows the Run owner's identity and site. Use purefect_call with get_meta for the full definition when needed."
+].join("\n");
+
+const META_TYPE = /^(model|domain|page|service|configuration)$/;
+const META_DETAIL = /^(summary|contract|full)$/;
+
+function compactMeta(type: string, code: string, detail: string, result: any): unknown {
+  const data = result && Object.prototype.hasOwnProperty.call(result, "data") ? result.data : result;
+  if (detail === "full") return { type, code, data };
+  if (type === "service" && detail === "contract") {
+    const schema = isPlainObject(data?.schema) ? data.schema : {};
+    const contract: Record<string, unknown> = {
+      in: Array.isArray(schema.in) ? schema.in : [],
+      out: Array.isArray(schema.out) ? schema.out : []
+    };
+    if (Array.isArray(schema.settings)) {
+      const settings = schema.settings.filter((item: any) => item?.code === "in_model" || item?.code === "out_model");
+      if (settings.length) contract.settings = settings;
+    }
+    if (!Array.isArray(schema.in) && !Array.isArray(schema.out) && isPlainObject(schema.declaration)) {
+      contract.compatibility = {
+        source: "declaration",
+        in: Array.isArray(schema.declaration.in) ? schema.declaration.in : [],
+        out: Array.isArray(schema.declaration.out) ? schema.declaration.out : []
+      };
+    } else contract.source = "schema";
+    const descriptors = isPlainObject(data?.descriptors) ? data.descriptors : {};
+    return {
+      type,
+      code,
+      ...(descriptors._name === undefined ? {} : { name: descriptors._name }),
+      ...(descriptors._remark === undefined ? {} : { remark: descriptors._remark }),
+      ...(descriptors._version === undefined ? {} : { version: descriptors._version }),
+      ...(descriptors._extends === undefined ? {} : { extends: descriptors._extends }),
+      contract
+    };
+  }
+  return { type, code, summary: typeof data === "string" ? data : data?.summary ?? data };
+}
+
+function describeMeta(): PurefectTool {
+  return {
+    alias: DESCRIBE_META,
+    version: 1,
+    readOnly: true,
+    description: describeDescription,
+    inputSchema: {
+      type: "object",
+      properties: {
+        type: { type: "string", description: "Meta type: model, domain, page, service, or configuration." },
+        code: { type: "string", maxLength: 256, description: "Exact Meta code." },
+        detail: { type: "string", description: "summary, contract, or full. Service defaults to contract." },
+        site: { type: "string", maxLength: 128, description: "Authorized site. Omit to use the Run owner's current site." }
+      },
+      required: ["type", "code"],
+      additionalProperties: false
+    },
+    validateParams(params) {
+      keys(params, ["type", "code", "detail", "site"]);
+      if (typeof params.type !== "string" || !META_TYPE.test(params.type)) invalid();
+      if (typeof params.code !== "string" || !params.code || params.code.length > 256) invalid();
+      if (params.detail !== undefined && (typeof params.detail !== "string" || !META_DETAIL.test(params.detail))) invalid();
+      if (params.site !== undefined && (typeof params.site !== "string" || !SITE.test(params.site))) invalid();
+    },
+    summarize: params => ({ type: String(params.type), code: String(params.code) }),
+    async call(params, client) {
+      const type = String(params.type);
+      const code = String(params.code);
+      const detail = typeof params.detail === "string" ? params.detail : type === "service" ? "contract" : "summary";
+      const full = detail === "full" || (detail === "contract" && type === "service");
+      const api = full ? "pf.basis.meta.BaseMetaDomain::get_meta" : "pf.basis.meta.BaseMetaDomain::get_meta_summary";
+      const body = full && detail === "full" ? { type, code, mode: "formal" } : { type, code };
+      const result = await client(typeof params.site === "string" ? params.site : undefined).request(api, body);
+      return compactMeta(type, code, detail, result);
+    }
+  };
+}
 
 function purefectCall(): PurefectTool {
   return {
@@ -453,7 +536,7 @@ export function installPurefectTools(
   config: PurefectDeploymentConfig,
   factory: ManagedPurefectClientFactory
 ) {
-  const tools = [purefectCall(), listApiDocs(config.docs), readApiDoc(config.docs), readSkill()];
+  const tools = [purefectCall(), describeMeta(), listApiDocs(config.docs), readApiDoc(config.docs), readSkill()];
   const adapter = new ManagedPurefectAdapter(config.gateway, tools, factory, {
     serverId: config.serverId ?? PUREFECT_TOOL_SERVER,
     targetRef: config.targetRef,
