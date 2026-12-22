@@ -485,7 +485,7 @@ test("tool calls wait for accounting, and revocation aborts the provider stream"
       );
       return;
     }
-    res.write(start() + textStart() + delta("partial"));
+    res.write(start() + textStart() + delta("partial "));
     req.socket.once("close", aborted);
   });
   const tool = await f.call({
@@ -507,12 +507,12 @@ test("tool calls wait for accounting, and revocation aborts the provider stream"
   mode = "hang";
   const pending = f.call({
     onData: output => {
-      if (output.includes('"partial"')) f.registry.revoke(f.claude);
+      if (output.includes('"partial "')) f.registry.revoke(f.claude);
     }
   });
   await providerClosed;
   const cut = await pending;
-  assert.ok(cut.output.includes('"partial"'));
+  assert.ok(cut.output.includes('"partial "'));
   assert.notEqual(events(cut.output).at(-1).event, "message_stop");
 });
 
