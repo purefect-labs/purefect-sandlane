@@ -102,7 +102,7 @@ services:
       SANDLANE_NATIVE_SESSIONS: ${SANDLANE_NATIVE_SESSIONS:-false}
       SANDLANE_ADMISSION_MEMORY_MIB: ${SANDLANE_ADMISSION_MEMORY_MIB:-0}
       # Default: every tool (the former metadata.* tools no longer exist and failed startup).
-      SANDLANE_ENABLED_TOOLS: ${SANDLANE_ENABLED_TOOLS:-purefect_call,list_api_docs,read_api_doc,read_skill,workspace_action,propose_task,report_task}
+      SANDLANE_ENABLED_TOOLS: ${SANDLANE_ENABLED_TOOLS:-purefect_call,find_meta,describe_meta,list_api_docs,read_api_doc,search_api_docs,read_skill,workspace_action,propose_task,report_task}
       SANDLANE_BROKER_SOCKET: /control/broker.sock
       SANDLANE_BROKER_SERVICE_TOKEN_FILE: /host-config/broker-token
       SANDLANE_BROKER_NODE_ID: local-docker-1

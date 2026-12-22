@@ -143,10 +143,11 @@ export class BrokerSandboxLauncher implements SandboxProvider {
         reply.state !== "allocating"
       )
         throw new Error("BROKER_PROTOCOL");
-    } catch {
+    } catch (error) {
       // A lost reply may still have created the allocation: terminate before reporting failure.
       await this.broker.terminate(ref, AbortSignal.timeout(10_000)).catch(() => {});
-      throw new Error("SANDBOX_UNAVAILABLE");
+      // The cause (the Broker's error code) is only logged, never shown to the model or the user.
+      throw new Error("SANDBOX_UNAVAILABLE", { cause: error });
     }
     let restored = false;
     if (nativeEnabled && request.nativeState) {

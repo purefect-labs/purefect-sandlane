@@ -179,6 +179,11 @@ function errorCode(error: unknown): string {
     ? error.message
     : "UNEXPECTED";
 }
+/** Code of an underlying error for the log: its own `code` when it carries a well-formed one. */
+function causeCode(cause: unknown): string {
+  const code = (cause as { code?: unknown } | null)?.code;
+  return typeof code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : errorCode(cause);
+}
 /** Wait for `work`, or reject once `signal` aborts. */
 async function abortable(work: Promise<unknown>, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();
@@ -968,7 +973,13 @@ class RunExecution {
           "The conversation files could not be placed into the sandbox"
         );
       }
-      this.log("SANDBOX_UNAVAILABLE", { ...this.fields, error: errorCode(error) });
+      this.log("SANDBOX_UNAVAILABLE", {
+        ...this.fields,
+        error: errorCode(error),
+        ...(error instanceof Error && error.cause !== undefined
+          ? { cause: causeCode(error.cause) }
+          : {})
+      });
       return failed("sandbox_unavailable", "The execution sandbox could not be started");
     } finally {
       allocating = false;

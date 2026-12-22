@@ -231,8 +231,9 @@ async function setup(t, upstream, auth = "x-api-key", webAccess = undefined, bas
 test("Messages streams provider events verbatim and unbuffered, forwards protocol headers and swaps credentials", async t => {
   let release;
   const released = new Promise(resolve => (release = resolve));
-  const sent = [start(), frame("ping", { type: "ping" }), textStart(), delta("Hel")];
-  const rest = [delta("lo"), stop(0), end()];
+  // End the first chunk with a space so a random credential prefix cannot defer it.
+  const sent = [start(), frame("ping", { type: "ping" }), textStart(), delta("Hello ")];
+  const rest = [delta("world"), stop(0), end()];
   const f = await setup(
     t,
     async (req, body, res) => {
@@ -262,7 +263,7 @@ test("Messages streams provider events verbatim and unbuffered, forwards protoco
     },
     onData: output => {
       // The first text arrives while the provider still holds the rest of the answer.
-      if (!streamedEarly && output.includes('"Hel"')) {
+      if (!streamedEarly && output.includes('"Hello "')) {
         streamedEarly = true;
         release();
       }

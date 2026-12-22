@@ -21,12 +21,19 @@ import type {
   ProcessStopEvidence
 } from "../../spi/harness.js";
 
+/** Told when the CLI's process group starts and its leader exits (see NativeProcessLedger). */
+export interface LocalProcessTracker {
+  started(pid: number): void;
+  ended(pid: number): void;
+}
+
 export interface LocalProcessLaunch {
   readonly command: string;
   readonly args: readonly string[];
   readonly workspace: string;
   readonly home: string;
   readonly env: Readonly<Record<string, string>>;
+  readonly tracker?: LocalProcessTracker;
 }
 
 /** Existing local/container-local execution. This implementation is NOT a Docker remote transport. */
@@ -76,6 +83,15 @@ export class LocalProcessTransport implements HarnessTransport {
         child.once("error", () => settle({ state: "spawn-failed" }));
         child.once("exit", (code, signal) => settle({ state: "exited", code, signal }));
       });
+      const { tracker } = this.launch;
+      if (tracker) {
+        child.once("spawn", () => {
+          if (child.pid) tracker.started(child.pid);
+        });
+        child.once("exit", () => {
+          if (child.pid) tracker.ended(child.pid);
+        });
+      }
       // `exit` can precede the final stdout frames; notify the protocol only after pipes close.
       child.once("close", () => {
         if (this.evidence) observer.exited(this.evidence);

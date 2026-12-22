@@ -16,7 +16,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { chmod, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import os from "node:os";
 import path from "node:path";
@@ -26,6 +27,7 @@ import {
 } from "../dist/harness/codex/codex-native-config.js";
 import { claudeCodeNativeLaunch } from "../dist/harness/claude-code/claude-code-native.js";
 import { NativeSandbox } from "../dist/sandbox/native/native-sandbox.js";
+import { NativeProcessLedger } from "../dist/sandbox/native/process-ledger.js";
 import { createLoopbackToolMcpServer } from "../dist/gateway/tool/mcp-server.js";
 import { RunCredentialRegistry } from "../dist/core/credentials.js";
 import { LocalToolAuthority } from "../dist/gateway/tool/local-authority.js";
@@ -328,7 +330,12 @@ test("personal Purefect MCP servers stay switched off; settings can only add nam
     { SANDLANE_NATIVE_CODEX: "codex" },
     { SANDLANE_NATIVE_CODEX: undefined },
     { SANDLANE_NATIVE_WORKDIR: "work" },
-    { SANDLANE_NATIVE_CODEX_SANDBOX: "none" }
+    { SANDLANE_NATIVE_CODEX_SANDBOX: "none" },
+    { SANDLANE_NATIVE_MEMBERS: "1001,x" },
+    { SANDLANE_NATIVE_WORKDIRS: "{" },
+    { SANDLANE_NATIVE_WORKDIRS: JSON.stringify({ 1001: "relative" }) },
+    { SANDLANE_NATIVE_MEMBERS: "1001", SANDLANE_NATIVE_WORKDIRS: JSON.stringify({ 1002: "/p" }) },
+    { SANDLANE_NATIVE_PROCESS_LEDGER: "ledger.json" }
   ])
     assert.throws(() => nativeSettings({ ...base, ...bad }));
 });
@@ -363,6 +370,11 @@ test("local-runner configuration: owner-only file, absolute paths, valid ports a
     { owner: { tenant_id: "0", member_id: "100" } },
     { lanes: [] },
     { lanes: ["Local.100"] },
+    { lanes: ["local"] },
+    { lanes: ["local.100", "other.100"] },
+    { workdirs: { 200: "/tmp/project" } },
+    { workdirs: { 100: "project" } },
+    { workdirs: [] },
     { client_module: "lib/purefect_client.js" },
     { workdir: "~/work" },
     { codex: "codex" },
@@ -395,10 +407,38 @@ test("local-runner configuration: owner-only file, absolute paths, valid ports a
   assert.equal(env.SANDLANE_SANDBOX, "native");
   assert.equal(env.SANDLANE_TOOL_MCP_BIND, "127.0.0.1");
   assert.equal(env.SANDLANE_NATIVE_OWNER_MEMBER, "100");
+  assert.equal(env.SANDLANE_NATIVE_MEMBERS, "100");
   assert.ok(!("SANDLANE_NATIVE_DISABLED_MCP" in env));
+  assert.ok(!("SANDLANE_NATIVE_WORKDIRS" in env) && !("SANDLANE_NATIVE_PROCESS_LEDGER" in env));
   assert.doesNotThrow(
     () => nativeSettings(env),
     "the generated environment is a valid native setup"
+  );
+
+  // Digital employees bound to this machine: one lane each, optionally with their own directory.
+  const bound = {
+    ...LOCAL_CONFIG,
+    lanes: ["local.100", "local.2092586990"],
+    workdirs: { 2092586990: "/Users/owner/projects/site" }
+  };
+  const boundEnv = localRunnerEnv(parseLocalRunnerConfig(bound), "s".repeat(43), {
+    workdir: "/tmp/work",
+    runtimeId: "local.owner-mac.host",
+    processLedger: "/tmp/native-processes.json"
+  });
+  assert.equal(boundEnv.SANDLANE_NATIVE_MEMBERS, "100,2092586990");
+  const settings = nativeSettings(boundEnv);
+  assert.deepEqual(settings.members, ["100", "2092586990"]);
+  assert.deepEqual(settings.workdirs, { 2092586990: "/Users/owner/projects/site" });
+  assert.equal(settings.processLedger, "/tmp/native-processes.json");
+
+  const example = JSON.parse(
+    await readFile(new URL("../examples/local-runner.json", import.meta.url), "utf8")
+  );
+  assert.deepEqual(
+    parseLocalRunnerConfig(example).workdirs,
+    example.workdirs,
+    "the example is valid"
   );
 });
 
@@ -570,4 +610,109 @@ test("native CLI lifecycle: cancel stops the whole process group, children inclu
     }
   });
   assert.throws(() => process.kill(child, 0), "the child went with the process group");
+});
+
+test("native sandbox serves only its bound subjects and runs a mapped one in its own directory", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "native-subjects-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const project = path.join(root, "project");
+  await mkdir(project, { mode: 0o755 });
+  const launches = [];
+  const sandbox = new NativeSandbox({
+    ...sandboxOptions(path.join(root, "work")),
+    drivers: { codex: async input => (launches.push(input), stubDriver()) },
+    members: ["1001", "2001", "2002"],
+    workdirs: { 2001: project, 2002: path.join(root, "missing") }
+  });
+  // Another subject of the same owner, not bound to this machine: refused before the host.
+  await assert.rejects(
+    sandbox.open(request({ tenantAccessId: "3001" }), new AbortController().signal),
+    { message: "SANDBOX_SUBJECT_MISMATCH" }
+  );
+  assert.equal(launches.length, 0);
+  await assert.rejects(stat(path.join(root, "work")), { code: "ENOENT" });
+
+  // The mapped employee works in its project as it is (mode kept, nothing created).
+  const mapped = await sandbox.open(
+    request({ tenantAccessId: "2001" }),
+    new AbortController().signal
+  );
+  assert.equal(launches.at(-1).workspace, project);
+  assert.equal((await stat(project)).mode & 0o777, 0o755);
+  await mapped.close();
+  // The owner's own Runs keep the default directory.
+  const own = await sandbox.open(request(), new AbortController().signal);
+  assert.equal(launches.at(-1).workspace, path.join(root, "work", "7", "1001"));
+  await own.close();
+  // A mapped directory that is gone fails the Run instead of being created.
+  await assert.rejects(
+    sandbox.open(request({ tenantAccessId: "2002" }), new AbortController().signal),
+    { message: "NATIVE_WORKDIR_UNAVAILABLE" }
+  );
+  await assert.rejects(stat(path.join(root, "missing")), { code: "ENOENT" });
+
+  for (const bad of [
+    { members: ["../x"] },
+    { workdirs: { 2001: "relative" } },
+    { members: ["1001"], workdirs: { 2001: project } }
+  ])
+    assert.throws(
+      () => new NativeSandbox({ ...sandboxOptions(root), ...bad }),
+      /INVALID_NATIVE_(MEMBERS|WORKDIRS)/
+    );
+});
+
+test("process ledger: a restart stops the CLI groups a killed runner left, never a reused PID", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "native-ledger-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = path.join(root, "native-processes.json");
+  const alive = pid => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const until = async check => {
+    for (let i = 0; i < 200 && !(await check()); i++) await new Promise(r => setTimeout(r, 25));
+  };
+  const recorded = async () => JSON.parse(await readFile(file, "utf8").catch(() => "[]"));
+  // The CLI of a runner that is then killed: its own process group, still running.
+  const orphan = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
+  t.after(() => {
+    if (alive(orphan.pid)) process.kill(-orphan.pid, "SIGKILL");
+  });
+  const first = new NativeProcessLedger(file);
+  assert.equal(await first.reap(), 0, "nothing recorded yet");
+  first.started(orphan.pid);
+  await until(async () => (await recorded()).length > 0);
+  assert.equal((await recorded())[0].pid, orphan.pid);
+  assert.equal((await stat(file)).mode & 0o777, 0o600);
+
+  // A recorded PID whose start time differs (reused by another program) is left alone.
+  const bystander = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
+  t.after(() => {
+    if (alive(bystander.pid)) process.kill(-bystander.pid, "SIGKILL");
+  });
+  const entries = await recorded();
+  entries.push({ pid: bystander.pid, started: "Thu Jan  1 00:00:00 1970" });
+  await writeFile(file, JSON.stringify(entries), { mode: 0o600 });
+
+  const next = new NativeProcessLedger(file);
+  assert.equal(await next.reap(50), 1);
+  await until(() => !alive(orphan.pid));
+  assert.equal(alive(orphan.pid), false, "the orphaned CLI group was stopped");
+  assert.equal(alive(bystander.pid), true, "a reused PID is not touched");
+  assert.deepEqual(await recorded(), [], "the ledger starts over");
+
+  // A CLI that ended is forgotten.
+  const short = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
+  next.started(short.pid);
+  await until(async () => (await recorded()).length > 0);
+  process.kill(-short.pid, "SIGKILL");
+  next.ended(short.pid);
+  await until(async () => (await recorded()).length === 0);
+  assert.deepEqual(await recorded(), []);
+  assert.throws(() => new NativeProcessLedger("relative.json"), /INVALID_NATIVE_PROCESS_LEDGER/);
 });

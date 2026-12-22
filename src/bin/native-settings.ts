@@ -18,6 +18,8 @@ import { required } from "../common/env.js";
 
 type Env = Record<string, string | undefined>;
 
+const PLATFORM_ID = /^[1-9][0-9]{0,18}$/;
+
 /** MCP server names purefect-client registers with a member's personal token. */
 export const NATIVE_ALWAYS_DISABLED_MCP = Object.freeze(["purefect", "purefect-client"]);
 
@@ -45,7 +47,7 @@ export function nativeSettings(env: Env) {
     tenantId: required(env, "SANDLANE_NATIVE_OWNER_TENANT"),
     memberId: required(env, "SANDLANE_NATIVE_OWNER_MEMBER")
   };
-  if (![owner.tenantId, owner.memberId].every(v => /^[1-9][0-9]{0,18}$/.test(v)))
+  if (![owner.tenantId, owner.memberId].every(v => PLATFORM_ID.test(v)))
     throw new Error("SANDLANE_NATIVE_OWNER_TENANT/MEMBER must be platform IDs");
   // purefect-client's servers hold the owner's personal token: always off for a Run. The setting
   // only adds further names (other personal servers); it cannot turn these back on.
@@ -55,9 +57,43 @@ export function nativeSettings(env: Env) {
     .filter(Boolean);
   if (extra.length > 32 || !extra.every(name => /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(name)))
     throw new Error("Invalid SANDLANE_NATIVE_DISABLED_MCP");
+  // The Run subjects served (comma-separated platform IDs) and their own directories (JSON object
+  // of ID to absolute path); both optional, checked again by NativeSandbox.
+  const members = env.SANDLANE_NATIVE_MEMBERS
+    ? env.SANDLANE_NATIVE_MEMBERS.split(",").map(member => member.trim())
+    : undefined;
+  if (members && (members.length > 32 || !members.every(member => PLATFORM_ID.test(member))))
+    throw new Error("Invalid SANDLANE_NATIVE_MEMBERS");
+  let workdirs: Record<string, string> | undefined;
+  if (env.SANDLANE_NATIVE_WORKDIRS) {
+    try {
+      workdirs = JSON.parse(env.SANDLANE_NATIVE_WORKDIRS) as Record<string, string>;
+    } catch {
+      throw new Error("Invalid SANDLANE_NATIVE_WORKDIRS");
+    }
+    if (
+      !workdirs ||
+      typeof workdirs !== "object" ||
+      Array.isArray(workdirs) ||
+      !Object.entries(workdirs).every(
+        ([member, dir]) =>
+          PLATFORM_ID.test(member) &&
+          typeof dir === "string" &&
+          isAbsolute(dir) &&
+          (!members || members.includes(member))
+      )
+    )
+      throw new Error("Invalid SANDLANE_NATIVE_WORKDIRS");
+  }
+  const processLedger = env.SANDLANE_NATIVE_PROCESS_LEDGER;
+  if (processLedger !== undefined && !isAbsolute(processLedger))
+    throw new Error("SANDLANE_NATIVE_PROCESS_LEDGER must be absolute");
   return {
     owner,
     workdir,
+    ...(members ? { members } : {}),
+    ...(workdirs ? { workdirs } : {}),
+    ...(processLedger ? { processLedger } : {}),
     harnesses,
     disabledMcpServers: [...new Set([...NATIVE_ALWAYS_DISABLED_MCP, ...extra])],
     codexSandbox: codexSandbox as "read-only" | "workspace-write" | "danger-full-access",

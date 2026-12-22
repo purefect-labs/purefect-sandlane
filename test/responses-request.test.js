@@ -178,3 +178,37 @@ test("managed Responses retains allowed function history and stateless encrypted
   );
   assert.equal(parse(request).input.length, 4);
 });
+
+test("assistant history drops output logprobs before a tool continuation", () => {
+  for (const logprobs of [
+    [],
+    [{ token: "Checking", logprob: -0.5, bytes: [], top_logprobs: [] }]
+  ]) {
+    const request = native();
+    const part = { type: "output_text", text: "Checking", annotations: [], logprobs };
+    request.input.push(
+      { type: "message", role: "assistant", phase: "commentary", content: [part] },
+      {
+        type: "function_call",
+        namespace: "mcp__purefect",
+        name: "metadata_read",
+        call_id: "c1",
+        arguments: "{}"
+      },
+      { type: "function_call_output", call_id: "c1", output: "result" }
+    );
+
+    const parsed = parseNative(request);
+    assert.deepEqual(parsed.input[1].content, [
+      { type: "output_text", text: "Checking", annotations: [] }
+    ]);
+    assert.equal(parsed.input[3].output, "result");
+    assert.equal(part.logprobs, logprobs);
+
+    request.input[1].role = "user";
+    assert.throws(() => parseNative(request), { message: "MODEL_RESPONSES_REQUEST_INVALID" });
+    request.input[1].role = "assistant";
+    part.logprobs = "invalid";
+    assert.throws(() => parseNative(request), { message: "MODEL_RESPONSES_REQUEST_INVALID" });
+  }
+});

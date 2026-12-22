@@ -101,7 +101,8 @@ async function compose(deployment, args, options = {}) {
 }
 
 async function serviceId(deployment, service, binding = true) {
-  const result = await compose(deployment, ["ps", "-q", service], { capture: true, binding });
+  // The one-shot init service must remain discoverable after it exits.
+  const result = await compose(deployment, ["ps", "-a", "-q", service], { capture: true, binding });
   return result.stdout.trim();
 }
 
