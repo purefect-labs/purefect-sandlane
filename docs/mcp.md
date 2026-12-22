@@ -119,7 +119,7 @@ services:
 
 将上述宿主绝对路径替换为实际路径，避免受首个Compose文件所在目录影响。
 确认挂载后 UID/权限符合 Worker 用户要求。使用包含该功能的 Worker 版本，在部署窗口重建/重启；
-修改配置需要重启 Worker，Key 文件则每次调用重新读取。不配置此变量时不加载外部 MCP，原有工具保持原路径。
+修改配置需要重启 Worker，Key 文件则每次调用重新读取。不配置此变量时不加载外部 MCP，原有工具保持原路径。Purefect 文档可通过 `PUREFECT_API_DOCS_DIR` 挂载只读内容包，可选用 `PUREFECT_API_DOCS_DIGEST` 做启动时摘要校验。
 
 新工具必须同时通过三层限制：
 

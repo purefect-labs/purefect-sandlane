@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-import { mkdir } from "node:fs/promises";
+import { mkdir, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { NativeLaunchConfig } from "../../common/native-launch.js";
@@ -45,9 +45,17 @@ export interface NativeSandboxOptions {
    * routes them by lane; this is the local check that refuses any other Run before a directory
    * is created or a CLI starts. */
   readonly owner: { readonly tenantId: string; readonly memberId: string };
-  /** Root working directory. Each Run works in `<workdir>/<tenant>/<member>`, so different
-   * owners never share files; Runs of the same owner take that directory one at a time. */
+  /** Root working directory. Each Run works in `<workdir>/<tenant>/<member>` (the Run's subject:
+   * the digital employee, or the owner for the owner's own Runs), so different members never share
+   * files; Runs in one directory take it one at a time. */
   readonly workdir: string;
+  /** Run subjects this machine serves (`tenantAccessId`); others are refused before anything
+   * touches the host. Absent: any subject of the owner. */
+  readonly members?: readonly string[];
+  /** A subject's own working directory (absolute, existing), instead of the one under `workdir`,
+   * e.g. a project the digital employee works on. Two subjects may share one; their Runs then take
+   * it one at a time. */
+  readonly workdirs?: Readonly<Record<string, string>>;
   /** Loopback tool gateway (`http://127.0.0.1:<port>/mcp`, see createLoopbackToolMcpServer). */
   readonly mcpUrl: string;
   /** The Harnesses this runner offers. */
@@ -90,10 +98,27 @@ export class NativeSandbox implements SandboxProvider {
     )
       throw new Error("INVALID_NATIVE_OWNER");
     if (!Object.keys(options.drivers).length) throw new Error("INVALID_NATIVE_HARNESSES");
+    if (options.members && !options.members.every(member => SEGMENT.test(member)))
+      throw new Error("INVALID_NATIVE_MEMBERS");
+    const workdirs = Object.entries(options.workdirs ?? {});
+    if (
+      !workdirs.every(
+        ([member, dir]) =>
+          SEGMENT.test(member) &&
+          path.isAbsolute(dir) &&
+          !dir.includes("\0") &&
+          (!options.members || options.members.includes(member))
+      )
+    )
+      throw new Error("INVALID_NATIVE_WORKDIRS");
     this.#options = Object.freeze({
       ...options,
       owner: Object.freeze({ ...options.owner }),
-      drivers: Object.freeze({ ...options.drivers })
+      drivers: Object.freeze({ ...options.drivers }),
+      ...(options.members ? { members: Object.freeze([...options.members]) } : {}),
+      workdirs: Object.freeze(
+        Object.fromEntries(workdirs.map(([member, dir]) => [member, path.resolve(dir)]))
+      )
     });
     this.#home = options.home ?? os.homedir();
     const stripped = ["SANDLANE_", ...(options.strippedEnvPrefixes ?? [])].map(prefix =>
@@ -124,11 +149,18 @@ export class NativeSandbox implements SandboxProvider {
     const member = request.tenantAccessId ?? request.userId;
     if (!SEGMENT.test(request.tenantId) || !SEGMENT.test(member))
       throw new Error("SANDBOX_UNAVAILABLE");
-    const workspace = path.join(this.#options.workdir, request.tenantId, member);
+    const { members, workdirs } = this.#options;
+    if (members && !members.includes(member)) throw new Error("SANDBOX_SUBJECT_MISMATCH");
+    const mapped = Object.hasOwn(workdirs ?? {}, member) ? workdirs![member] : undefined;
+    const workspace = mapped ?? path.join(this.#options.workdir, request.tenantId, member);
     const release = await this.#lock(workspace, signal);
     let driver: HarnessDriver;
     try {
-      await mkdir(workspace, { recursive: true, mode: 0o700 });
+      // A mapped directory is the owner's (a project): used as it is, never created here.
+      if (mapped) {
+        const info = await stat(mapped).catch(() => undefined);
+        if (!info?.isDirectory()) throw new Error("NATIVE_WORKDIR_UNAVAILABLE");
+      } else await mkdir(workspace, { recursive: true, mode: 0o700 });
       driver = await create({
         workspace,
         home: this.#home,

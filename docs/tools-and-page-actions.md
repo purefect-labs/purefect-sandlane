@@ -13,8 +13,11 @@
 | 工具 | 只读 | 说明 |
 | --- | --- | --- |
 | `purefect_call` | 否 | 调用任意平台 API：`api_code`（`{domain}::{method}`）、`params`（对象，≤32 KB）、可选 `site`（同租户另一站点，由平台校验）。以 managed 模式的 purefect-client、执行人令牌调用，不重试、不刷新令牌。描述沿用 purefect-client MCP（含 `MetaManager::replace` 全量替换铁律） |
+| `find_meta` | 是 | 按 code/name 关键词查找当前身份可见的 Meta，返回最多 20 项定位信息。拿到 `type/code` 后用 `describe_meta` |
+| `describe_meta` | 是 | 按 `type/code` 返回紧凑运行态描述。Service 默认读取 `schema.in/out`，需要完整定义时传 `detail=full` |
 | `list_api_docs` | 是 | 列出 purefect-client `apis/` 下的 Markdown 文档，可按模块过滤 |
 | `read_api_doc` | 是 | 分页读取一篇文档（`start_line`、`line_count` ≤500） |
+| `search_api_docs` | 是 | 按路径、标题和章节搜索文档，返回紧凑定位结果，再用 `read_api_doc` 读取 |
 | `workspace_action` | 否 | 页面动作（见下文）；只在本轮提供时出现 |
 | `propose_task` | 否 | 会话内委派：把事情交给本条消息 @ 的成员（见下文）；只在对话类 Run、有提及成员时出现 |
 | `report_task` | 否 | 任务类 Run 向派单人回报结果（见下文）；只在任务类 Run 出现 |
@@ -36,11 +39,8 @@ managed 模式的 purefect-client 不透出平台 fault 码，所以模型只能
 
 受管 Codex 的工具输出预算为 8000 tokens，作用于发往模型的工具内容。MCP 的 64 KB 结果上限仍单独生效。
 
-模型自有字段的显示名可用 `purefect_call` 的 `metadata_edit` 模式：`api_code` 设置为
-`pf.designer.meta.MetaManager::replace`，传 `metadata_edit`，省略 `params`。`preview` 返回字段差异和版本，
-`apply` 使用该版本作为 `expected_version`。Worker 在同一租户与站点执行完整 `get_raw`、`replace` 和写后回读，
-沿用原 API 的权限和适用的确认策略。仅支持 Model 自有字段，完整下游写入体仍限 32,000 字节。接口参数和返回示例见
-`read_api_doc({path:"development/model-field-label.md"})`。
+元数据局部修改用平台的 `MetaManager::preview_raw_edit` 预览、`apply_raw_edit` 提交，经普通 `purefect_call`
+调用（契约见 `read_api_doc({path:"development/raw-meta-edit.md"})`）；Worker 不实现任何元数据编辑流程。
 
 ## 页面动作（workspace_action）
 
@@ -67,7 +67,7 @@ dynamic tool 路径已删除（Codex Driver 不再声明 `experimentalApi`、不
 - **顺序与上限**：同一 Run 的动作按调用顺序逐个执行（同时排队 ≤4 个，每个 Run ≤64 次）。
 - **超时**：每个动作（含排队）最多等 45 秒（lane 选项 `clientActionTimeoutMs`，上限 55 秒），到时回
   `failed/timeout`。MCP 请求对动作单独放宽到 58 秒；Codex `tool_timeout_sec=70`、Claude Code
-  `MCP_TOOL_TIMEOUT=70000`（两者已实测生效）。上限受 relay 的连接空闲超时（60 秒）约束，要更长须先调 relay。
+  `MCP_TOOL_TIMEOUT=70000`（两者已实测生效）。页面动作仍受自身 55 秒及 MCP 请求时限约束。
 - **回执**：浏览器回执经 Engine 校验后，Worker 再校验形状（≤32 KiB、`actionId` 一致、状态与错误码合法）；
   `VOID`、取消、租约丢失都转为 `failed/unavailable`。
 
@@ -83,6 +83,9 @@ dynamic tool 路径已删除（Codex Driver 不再声明 `experimentalApi`、不
   除按调用原样比较外，还用模式中最后一个 `::` 之后的服务名比较调用的服务名，例如 `pf.x.MailManager::delete` 同样拦住
   `pf.basis.user.UserDomain::mail::delete`。宁可多问也不能被绕过。仍无法识别的别名：Domain 以**不同的成员名**引用同一服务
   （例如 `UserDomain::fetchMyPermissionList` → `sys.auth.getAcl`），需要把调用者实际使用的编码也写进清单。
+- **等价接口由 Engine 补齐**：哪些接口在审批上等价是平台知识，Worker 不认识。Engine 冻结和下发清单时补齐：命中
+  `MetaManager` 的 `replace`、`update` 或 `get_raw` 的规则追加 `apply_raw_edit`，命中 `get_raw` 的追加
+  `preview_raw_edit`；下发时再补一次，升级前已排队的 Run 同样生效。补齐结果计入 200 项上限。
 - **等待不占并发名额**：等待用户确认期间，该调用让出工具网关的全局并发名额，同一 Run 或其他 Run 的调用照常执行；
   允许后恢复执行（等待中的调用数以同时等待确认的 Run 数为上限）。
 - **何时问**：工具网关在保留调用、校验参数之后、读取执行人令牌之前询问。未获允许时不读令牌、不派发、不调用平台；
@@ -107,8 +110,8 @@ dynamic tool 路径已删除（Codex Driver 不再声明 `experimentalApi`、不
   | 任务类 Run（无人在线，见“任务类 Run 的工具差异”）：不发送，立即判定 | 无人确认 | `CONFIRMATION_UNATTENDED` |
 
 - **时限**：等待复用页面动作的上限（`clientActionTimeoutMs`，默认 45 秒，含排队）。Run 有确认清单时，MCP 对网关工具的
-  请求也放宽到 58 秒（同页面动作），以免 relay 60 秒空闲超时切断连接。代价：用户在接近 45 秒时才允许，平台调用只剩
-  约 10 秒（受 58 秒请求时限和令牌有效期约束），超时结果为 UNKNOWN。要更长须先调 relay 与 CLI 的工具超时。
+  请求也放宽到 58 秒（同页面动作）。代价：用户在接近 45 秒时才允许，平台调用只剩
+  约 10 秒（受 58 秒请求时限和令牌有效期约束），超时结果为 UNKNOWN。要更长须同步调整动作、MCP 和 CLI 的工具超时。
 - **模型侧文案**：三个错误码分别说明“用户拒绝了 / 未在时限内确认 / 当前无法请求确认，调用未执行”，并要求如实告诉用户、
   不说成权限问题；拒绝后除非用户要求不再重试。lane 日志记 `TOOL_CONFIRMATION`（run、tool、outcome），不记参数。
 
@@ -210,8 +213,10 @@ CLI 自带的系统提示）：
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `SANDLANE_ENABLED_TOOLS` | 全部：`purefect_call,list_api_docs,read_api_doc,read_skill,workspace_action,propose_task,report_task` | 逗号分隔，用于收紧。去掉 `workspace_action` 即不提供页面动作，去掉 `propose_task` / `report_task` 即不提供会话内委派；至少保留一个网关工具；未知名称启动失败 |
-| `PUREFECT_CLIENT_MODULE` | 必填 | 受管 PurefectClient 模块绝对路径；文档目录取其 `../apis` |
+| `SANDLANE_ENABLED_TOOLS` | 全部：`purefect_call,find_meta,describe_meta,list_api_docs,read_api_doc,search_api_docs,read_skill,workspace_action,propose_task,report_task` | 逗号分隔，用于收紧。去掉 `workspace_action` 即不提供页面动作，去掉 `propose_task` / `report_task` 即不提供会话内委派；至少保留一个网关工具；未知名称启动失败 |
+| `PUREFECT_CLIENT_MODULE` | 必填 | 受管 PurefectClient 模块绝对路径 |
+| `PUREFECT_API_DOCS_DIR` | 可选 | 显式挂载的只读 API 内容包目录，必须是绝对路径；省略时使用客户端相邻的 `apis/` |
+| `PUREFECT_API_DOCS_DIGEST` | 可选 | 内容快照 SHA-256，启动时校验，摘要不一致则拒绝启动 |
 | `PUREFECT_INSTRUCTION_PROFILE` | `default` | `business` 时追加上述指令 |
 | Engine `purefect.ai.run.workspace-operations` | 全部 9 种 | 收紧页面动作操作（浏览器据此声明） |
 | Engine `purefect.ai.run.confirm-api-codes` | 空 | 需要用户确认后才执行的接口编码（`*` 通配，≤200 项），见“审批桥接” |

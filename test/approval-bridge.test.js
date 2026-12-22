@@ -233,6 +233,19 @@ test("nested calls cannot bypass an exact confirm pattern through another Domain
   assert.equal(bridge.asked.length, 1);
 });
 
+test("approval equivalences come from the control plane; the Worker match stays generic", () => {
+  const manager = "pf.designer.meta.MetaManager::";
+  // The Worker knows no service equivalences: a replace rule alone does not cover another service.
+  assert.equal(requiresConfirmation(manager + "apply_raw_edit", manager + "replace"), false);
+  // The Engine lists the equivalent codes in confirm_api_codes; they match like any other pattern,
+  // nested members included.
+  assert.equal(requiresConfirmation(manager + "apply_raw_edit", manager + "apply_raw_edit"), true);
+  assert.equal(
+    requiresConfirmation("pf.x.Host::meta::apply_raw_edit", manager + "apply_raw_edit"),
+    true
+  );
+});
+
 test("a provider that cannot describe the call it wants confirmed makes it unavailable", async () => {
   for (const prompt of [
     () => {

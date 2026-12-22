@@ -23,6 +23,8 @@ import { narrowDomains, NO_WEB, type WebPolicy } from "./web-access.js";
 
 export type { ManagedResponsesRequest };
 
+export const RESPONSES_REQUEST_BYTES = 512_000;
+
 export class ResponsesRequestError extends Error {
   constructor() {
     super("MODEL_RESPONSES_REQUEST_INVALID");
@@ -118,6 +120,11 @@ function message(value: RecordValue, web: boolean, files: boolean): void {
     if (files && value.role === "user" && p.type === "input_image") {
       inputImage(p);
       continue;
+    }
+    if (value.role === "assistant" && p.type === "output_text" && p.logprobs !== undefined) {
+      if (!Array.isArray(p.logprobs)) throw new ResponsesRequestError();
+      // Token probabilities describe the previous output and aren't needed to replay its text.
+      delete p.logprobs;
     }
     fields(p, ["type", "text", "annotations"]);
     oneOf(p.type, ["input_text", "output_text"]);
@@ -253,7 +260,7 @@ export function parseResponsesRequest(
     const allowed = new Set(allowedFunctions);
     const web = webPolicy.access.mode !== "off";
     const encoded = JSON.stringify(value);
-    if (Buffer.byteLength(encoded) > (files ? FILE_REQUEST_BYTES : 256000))
+    if (Buffer.byteLength(encoded) > (files ? FILE_REQUEST_BYTES : RESPONSES_REQUEST_BYTES))
       throw new ResponsesRequestError();
     const request = object(JSON.parse(encoded));
     fields(request, [

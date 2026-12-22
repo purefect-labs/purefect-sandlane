@@ -22,6 +22,7 @@ import { once } from "node:events";
 import { ModelGatewayError, type ModelGateway, type RuntimeBinding } from "./gateway.js";
 import type { ResponsesEvent } from "./responses-stream.js";
 import type { ResponsesRequestMetrics } from "./responses-provider.js";
+import { RESPONSES_REQUEST_BYTES } from "./responses-request.js";
 import { FILE_REQUEST_BYTES } from "./file-mode.js";
 import { webPolicyOf, type WebAccessPolicy } from "./web-access.js";
 import {
@@ -63,7 +64,7 @@ interface Route {
 /** Exact request targets. Anything else, e.g. Messages `count_tokens` (the CLI falls back to
  * estimates), is 404. */
 const ROUTES: Readonly<Record<string, Route>> = Object.freeze({
-  "/v1/responses": { wire: "responses", betaQuery: false, bodyLimit: 256_000 },
+  "/v1/responses": { wire: "responses", betaQuery: false, bodyLimit: RESPONSES_REQUEST_BYTES },
   // Messages requests carry the whole conversation, including tool results.
   "/v1/messages": { wire: "anthropic-messages", betaQuery: false, bodyLimit: 1_000_000 },
   "/v1/messages?beta=true": { wire: "anthropic-messages", betaQuery: true, bodyLimit: 1_000_000 }
@@ -124,6 +125,7 @@ export function createModelServer(
       at: string;
       /** Fixed error code of a failed call. */
       error?: string;
+      requestLimitBytes?: number;
     } & Partial<ResponsesRequestMetrics>
   ) => void = () => {},
   /** Concurrent requests and per-request ceiling; keep in line with the ModelGateway settings. */
@@ -223,7 +225,11 @@ export function createModelServer(
       active++;
       const callId = randomUUID();
       const startedAt = performance.now();
-      const timing = (phase: string, metrics?: ResponsesRequestMetrics, error?: string) => {
+      const timing = (
+        phase: string,
+        metrics?: Partial<ResponsesRequestMetrics> & { requestLimitBytes?: number },
+        error?: string
+      ) => {
         try {
           reportTiming({
             ...metrics,
@@ -292,6 +298,11 @@ export function createModelServer(
           const bytes = Buffer.from(chunk as Uint8Array);
           size += bytes.length;
           if (size > bodyLimit) {
+            timing(
+              "failed",
+              { requestBytes: size, requestLimitBytes: bodyLimit },
+              "MODEL_REQUEST_TOO_LARGE"
+            );
             fail(413);
             return;
           }
@@ -304,6 +315,7 @@ export function createModelServer(
             new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks))
           );
         } catch {
+          timing("failed", { requestBytes: size }, "MODEL_REQUEST_INVALID_JSON");
           fail(400);
           return;
         }

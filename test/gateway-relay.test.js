@@ -90,7 +90,7 @@ test("relay rejects names and invalid resource limits", () => {
   for (const limits of [
     { maxConnections: 0 },
     { perAddress: 65 },
-    { lifetimeMs: 300001 },
+    { lifetimeMs: 31 * 60_000 + 1 },
     { bytesPerDirection: 16777217 },
     { connectMs: NaN }
   ]) {
@@ -226,6 +226,23 @@ test("relay expires idle streams and absolute lifetime despite traffic", async t
       clearInterval(interval);
     }
   }
+});
+
+test("default relay can serve model requests beyond two minutes and still has an absolute ceiling", { timeout: 3000 }, async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { connect, relay } = await setup(t);
+  const socket = await connect();
+  const receipt = once(socket, "data");
+  socket.write("first response");
+  await receipt;
+  assert.equal(relay.limits.idleMs, 600_000);
+  t.mock.timers.tick(120_000);
+  const continued = once(socket, "data");
+  socket.write("continued response");
+  assert.equal((await continued)[0].toString(), "continued response");
+  const stopped = closed(socket);
+  t.mock.timers.tick(31 * 60_000 - 120_000);
+  await stopped;
 });
 
 test("relay shutdown closes live streams and does not permit restart", async t => {

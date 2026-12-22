@@ -18,7 +18,11 @@ import {
   responsesFunctionKey,
   type ManagedResponsesRequest
 } from "./responses-request.js";
-import { readResponsesEvents, type ResponsesEvent } from "./responses-stream.js";
+import {
+  readResponsesEvents,
+  ResponsesStreamError,
+  type ResponsesEvent
+} from "./responses-stream.js";
 import { upstreamEndpoint } from "./upstream-endpoint.js";
 import type { UpstreamSend } from "./upstream-transport.js";
 import type {
@@ -60,6 +64,7 @@ export class ResponsesProvider implements ModelUpstream {
     publish?: ResponsesSink,
     timing: ResponsesTiming = () => {}
   ): Promise<ResponsesResult> {
+    let failure = "setup";
     try {
       signal.throwIfAborted();
       if (
@@ -78,6 +83,7 @@ export class ResponsesProvider implements ModelUpstream {
         ),
         maxOutputTokens: request.max_output_tokens
       });
+      failure = "transport";
       const response = await this.send(this.endpoint, {
         method: "POST",
         redirect: "error",
@@ -90,6 +96,7 @@ export class ResponsesProvider implements ModelUpstream {
         body
       });
       timing("provider-headers");
+      failure = "http-response";
       if (
         response.status !== 200 ||
         !response.body ||
@@ -111,9 +118,19 @@ export class ResponsesProvider implements ModelUpstream {
       let published = 0;
       let toolBoundary = false;
       let firstDelta = false;
+      failure = "stream";
       for await (const event of readResponsesEvents(response.body, signal)) {
         // Provider-side bookkeeping (e.g. routing metadata from relays); never forwarded to the CLI.
         if (IGNORED_EVENTS.has(event.type)) continue;
+        // These fixed protocol names are safe to log. Keep provider messages and payloads private.
+        switch (event.type) {
+          case "response.failed":
+          case "response.incomplete":
+          case "error":
+            failure = event.type;
+            throw Error();
+        }
+        failure = "event-validation";
         if (event.type === "response.output_text.delta" && !firstDelta) {
           firstDelta = true;
           timing("provider-first-text");
@@ -150,14 +167,17 @@ export class ResponsesProvider implements ModelUpstream {
           item?.type === "function_call" ||
           event.type.startsWith("response.function_call_arguments.");
         if (publish && suffixes.size === 0 && !toolBoundary) {
+          failure = "event-publication";
           while (published < events.length) {
             signal.throwIfAborted();
             await publish(events[published++]!);
           }
         }
+        failure = "stream";
       }
       signal.throwIfAborted();
       timing("provider-ended");
+      failure = "terminal-validation";
       const completed = terminal?.response;
       if (!completed || typeof completed !== "object" || Array.isArray(completed)) throw Error();
       const result = completed as Record<string, unknown>;
@@ -196,7 +216,13 @@ export class ResponsesProvider implements ModelUpstream {
           ...(webSearches ? { webSearches } : {})
         })
       });
-    } catch {
+    } catch (error) {
+      const reason = signal.aborted
+        ? "aborted"
+        : error instanceof ResponsesStreamError
+          ? error.reason
+          : failure;
+      timing(`provider-failed:${reason}`);
       throw Error("MODEL_RESPONSES_PROVIDER_UNAVAILABLE");
     }
   }

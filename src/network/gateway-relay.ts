@@ -31,12 +31,15 @@ export interface RelayLimits {
   bytesPerDirection: number;
 }
 
+// A CLI can reuse a TLS connection throughout a Run. The model gateway allows calls
+// up to 10 minutes by default and Run deadlines up to 30 minutes.
+const maxLifetimeMs = 31 * 60_000;
 const defaults: RelayLimits = {
   maxConnections: 64,
   perAddress: 8,
   connectMs: 5000,
-  idleMs: 60000,
-  lifetimeMs: 120000,
+  idleMs: 600_000,
+  lifetimeMs: maxLifetimeMs,
   bytesPerDirection: 8 * 1024 * 1024
 };
 
@@ -68,7 +71,7 @@ export class GatewayRelay {
       Object.values(this.limits).some(v => !Number.isSafeInteger(v) || v < 1) ||
       this.limits.maxConnections > 1024 ||
       this.limits.perAddress > this.limits.maxConnections ||
-      this.limits.lifetimeMs > 300000 ||
+      this.limits.lifetimeMs > maxLifetimeMs ||
       this.limits.connectMs > this.limits.lifetimeMs ||
       this.limits.idleMs > this.limits.lifetimeMs ||
       this.limits.bytesPerDirection > 16 * 1024 * 1024
@@ -132,13 +135,18 @@ export class GatewayRelay {
       if (remaining) this.addresses.set(address, remaining);
       else this.addresses.delete(address);
     };
-    const connectTimer = setTimeout(stop, this.limits.connectMs);
-    const lifetimeTimer = setTimeout(stop, this.limits.lifetimeMs);
+    const expire = (reason: "connect" | "idle" | "lifetime") => () => {
+      if (closed) return;
+      console.warn("SANDLANE_RELAY_CONNECTION_EXPIRED", reason, route.listenPort);
+      stop();
+    };
+    const connectTimer = setTimeout(expire("connect"), this.limits.connectMs);
+    const lifetimeTimer = setTimeout(expire("lifetime"), this.limits.lifetimeMs);
     this.connections.add(stop);
     this.addresses.set(address, count + 1);
     for (const socket of [client, upstream]) {
       socket.on("error", stop);
-      socket.setTimeout(this.limits.idleMs, stop);
+      socket.setTimeout(this.limits.idleMs, expire("idle"));
     }
     client.on("close", stop);
     upstream.on("close", () => {

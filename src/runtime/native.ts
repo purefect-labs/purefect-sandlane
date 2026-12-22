@@ -29,6 +29,8 @@ import {
   type NativeDriverFactory,
   type NativeLaunchInput
 } from "../sandbox/native/native-sandbox.js";
+import { NativeProcessLedger } from "../sandbox/native/process-ledger.js";
+import type { LocalProcessTracker } from "../harness/codex/local-process-transport.js";
 import type { HarnessLaunch } from "../spi/harness.js";
 import type { ComposedRuntimeOptions } from "./managed.js";
 import { createRuntime, type RuntimeHandle } from "./runtime.js";
@@ -44,6 +46,12 @@ export interface NativeRuntimeOptions extends ComposedRuntimeOptions {
     /** The machine's owner; only that member's Runs in that tenant start (see NativeSandbox). */
     readonly owner: { readonly tenantId: string; readonly memberId: string };
     readonly workdir: string;
+    /** Run subjects served and their own working directories (see NativeSandbox). */
+    readonly members?: readonly string[];
+    readonly workdirs?: Readonly<Record<string, string>>;
+    /** File recording the CLI process groups, so a restart stops those a killed runner left
+     * behind (see NativeProcessLedger). Absent: no record. */
+    readonly processLedger?: string;
     /** Absolute paths of the locally installed CLIs this runner offers. */
     readonly harnesses: Readonly<Partial<Record<"codex" | "claude-code", { command: string }>>>;
     readonly disabledMcpServers: readonly string[];
@@ -58,7 +66,8 @@ export interface NativeRuntimeOptions extends ComposedRuntimeOptions {
  * createNativeRuntime, exported for tests and custom compositions. */
 export function nativeDrivers(
   native: NativeRuntimeOptions["native"],
-  onTiming: NativeRuntimeOptions["onTiming"]
+  onTiming: NativeRuntimeOptions["onTiming"],
+  tracker?: LocalProcessTracker
 ): Record<string, NativeDriverFactory> {
   const timing = onTiming ? { onTiming } : {};
   const transport = (command: string, input: NativeLaunchInput, launch: HarnessLaunch) =>
@@ -67,7 +76,8 @@ export function nativeDrivers(
       args: launch.args,
       workspace: input.workspace,
       home: input.home,
-      env: { ...input.env, ...launch.env }
+      env: { ...input.env, ...launch.env },
+      ...(tracker ? { tracker } : {})
     });
   const drivers: Record<string, NativeDriverFactory> = {};
   const codex = native.harnesses.codex;
@@ -101,6 +111,13 @@ export async function createNativeRuntime(options: NativeRuntimeOptions): Promis
   const { provider, serverId, targetRef, targetVersion, enabled } = options.tools;
   if (!Number.isSafeInteger(options.toolPort) || options.toolPort < 1 || options.toolPort > 65535)
     throw new Error("INVALID_NATIVE_TOOL_PORT");
+  let ledger: NativeProcessLedger | undefined;
+  if (options.native.processLedger) {
+    ledger = new NativeProcessLedger(options.native.processLedger);
+    // Before any Run: CLIs a killed predecessor left running must not keep working unsupervised.
+    const reaped = await ledger.reap();
+    if (reaped) options.log?.("NATIVE_ORPHANS_STOPPED", { count: reaped });
+  }
   const registry = new RunCredentialRegistry();
   const authority = new LocalToolAuthority(
     registry,
@@ -124,8 +141,10 @@ export async function createNativeRuntime(options: NativeRuntimeOptions): Promis
   const sandbox = new NativeSandbox({
     owner: options.native.owner,
     workdir: options.native.workdir,
+    ...(options.native.members ? { members: options.native.members } : {}),
+    ...(options.native.workdirs ? { workdirs: options.native.workdirs } : {}),
     mcpUrl: `http://127.0.0.1:${options.toolPort}/mcp`,
-    drivers: nativeDrivers(options.native, options.onTiming),
+    drivers: nativeDrivers(options.native, options.onTiming, ledger),
     disabledMcpServers: options.native.disabledMcpServers,
     ...(options.native.strippedEnvPrefixes
       ? { strippedEnvPrefixes: options.native.strippedEnvPrefixes }

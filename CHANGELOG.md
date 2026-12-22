@@ -30,6 +30,13 @@ upgrading.
   and Codex compaction through the SandLane model gateway (`npm run native:check`), plus fixture-backed
   two-process resume validation for Claude Code, Qwen Code, and OpenCode.
 
+### Changed
+
+- The model gateway's Responses request ceiling is 512,000 bytes (was 256,000), shared by the HTTP
+  route and the request parser; early 413 and invalid-JSON rejections now emit a timing event with
+  the observed bytes and limit.
+- Managed Codex caps tool output sent to the model at 8000 tokens (`tool_output_token_limit`).
+
 ## [0.1.1] - 2026-10-29
 
 ### Added

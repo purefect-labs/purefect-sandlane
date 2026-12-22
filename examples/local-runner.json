@@ -4,7 +4,8 @@
   "control_site": "m-design",
   "control_tenant": "pf-sys",
   "owner": { "tenant_id": "100", "member_id": "100" },
-  "lanes": ["local.100"],
+  "lanes": ["local.100", "local.200"],
+  "workdirs": { "200": "/Users/owner/projects/website" },
   "client_module": "/Users/owner/purefect-client/lib/purefect_client.js",
   "codex": "/usr/local/bin/codex"
 }
