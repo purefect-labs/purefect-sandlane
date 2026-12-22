@@ -115,6 +115,7 @@ test('describe_meta returns the compact Service contract through the managed cli
     ? { data: { descriptors: { _name: 'Demo' }, schema: {
       in: [{ code: 'id', required: true }],
       out: [{ code: 'item', model: 'demo.model', settings: { select: ['id', 'name'] } }],
+      settings: [{ code: 'out_pack', value: true }],
       nodes: [{ code: 'internal', settings: { secret: true } }]
     } } }
     : { api, params });
@@ -122,7 +123,17 @@ test('describe_meta returns the compact Service contract through the managed cli
   assert.deepEqual(result.contract.in, [{ code: 'id', required: true }]);
   assert.deepEqual(result.contract.out, [{ code: 'item', model: 'demo.model', settings: { select: ['id', 'name'] } }]);
   assert.equal(result.contract.source, 'schema');
+  assert.deepEqual(result.contract.settings, [{ code: 'out_pack', value: true }]);
   assert.equal(f.requests.at(-1).api, 'pf.basis.meta.BaseMetaDomain::get_meta');
+});
+
+test('describe_meta distinguishes unknown output from explicitly empty input', async t => {
+  const f = await fixture(t, () => ({ data: { schema: {
+    settings: [{ code: 'in_type', value: 'object' }], contract_unavailable: true
+  } } }));
+  const result = await f.invoke('describe_meta', { type: 'service', code: 'demo.OrderDomain::read' });
+  assert.deepEqual(result.contract.unknown, ['out']);
+  assert.equal(result.contract.unavailable, true);
 });
 
 test('read_skill asks the platform for one skill of this Run with the Run owner\'s token', async t => {

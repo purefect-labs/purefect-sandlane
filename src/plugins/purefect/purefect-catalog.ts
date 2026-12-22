@@ -158,7 +158,7 @@ export function callSummary(args: Readonly<Record<string, unknown>>): string {
 
 const callDescription = [
   'Call a Purefect API: Domain::service or Domain::member::service. Auth is automatic; no sys.auth.* calls.',
-  'Discover APIs: read_api_doc({path:"README.md"}), or list_api_docs then read_api_doc. Use pf.basis.meta.BaseMetaDomain::get_meta_summary {type, code} first; get_meta for exact details.',
+  'Discover APIs: read_api_doc({path:"README.md"}), or list_api_docs then read_api_doc. Use find_meta then describe_meta for unfamiliar services. Known codes: pf.basis.meta.BaseMetaDomain::get_meta_summary {type, code} (type optional).',
   'Datastore pagination: __page (default size 100). "My" capabilities: pf.basis.user.UserDomain, current identity, no user_id.',
   'Metadata development: development/README.md; create: meta/namespace-and-catalog.md; detail links: meta/page-navigation.md (UI actions only when available). Prefer preview_raw_edit then apply_raw_edit.',
   'replace: FULL REPLACE. get_raw first and snapshot; preserve full descriptors and every own schema group (exclude entries with nonempty mt_source); omission deletes. Read meta/replace.md. /empty and /force offer no protection.',
@@ -178,10 +178,11 @@ const searchDescription =
 const describeDescription = [
   "Read a compact runtime Meta description for a model, domain, page, or service.",
   'Use type="service" with detail="contract" to get schema.in/out, model references, fields, and select settings.',
-  "The result follows the Run owner's identity and site. Use purefect_call with get_meta for the full definition when needed."
+  "Service full returns the public contract. Unknown inputs require Domain remarks or API guides before calling."
 ].join("\n");
 
 const META_TYPE = /^(model|domain|page|service|configuration)$/;
+const CONTRACT_SETTINGS = new Set(["in_model", "out_model", "in_type", "out_type", "out_pack", "out_optional"]);
 const META_DETAIL = /^(summary|contract|full)$/;
 
 function compactMeta(type: string, code: string, detail: string, result: any): unknown {
@@ -194,7 +195,7 @@ function compactMeta(type: string, code: string, detail: string, result: any): u
       out: Array.isArray(schema.out) ? schema.out : []
     };
     if (Array.isArray(schema.settings)) {
-      const settings = schema.settings.filter((item: any) => item?.code === "in_model" || item?.code === "out_model");
+      const settings = schema.settings.filter((item: any) => CONTRACT_SETTINGS.has(item?.code));
       if (settings.length) contract.settings = settings;
     }
     if (!Array.isArray(schema.in) && !Array.isArray(schema.out) && isPlainObject(schema.declaration)) {
@@ -203,7 +204,14 @@ function compactMeta(type: string, code: string, detail: string, result: any): u
         in: Array.isArray(schema.declaration.in) ? schema.declaration.in : [],
         out: Array.isArray(schema.declaration.out) ? schema.declaration.out : []
       };
-    } else contract.source = "schema";
+    } else {
+      contract.source = "schema";
+      const unknown = ["in", "out"].filter(direction =>
+        !(Array.isArray(schema[direction]) && schema[direction].length) &&
+        !(Array.isArray(schema.settings) && schema.settings.some((item: any) => item?.code === `${direction}_type` && item.value)));
+      if (unknown.length) contract.unknown = unknown;
+      if (schema.contract_unavailable) contract.unavailable = true;
+    }
     const descriptors = isPlainObject(data?.descriptors) ? data.descriptors : {};
     return {
       type,
