@@ -59,6 +59,8 @@ export interface FrozenRunInput {
    * own preferences). Delivered to the model as labelled context data, never as system instructions.
    */
   readonly instructions?: string;
+  /** Files explicitly attached to this user message, distinct from earlier conversation files. */
+  readonly attachments?: readonly { readonly file_id: string }[];
   /** Members the user picked with `@` in this message, as confirmed by the control plane (active
    * internal members of the tenant), in order. A mention only points at someone; it never means
    * "do this for them" by itself. */

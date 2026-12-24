@@ -39,6 +39,8 @@ export interface InputManifestEntry {
   readonly size: number | null;
   readonly relation: "input" | "output";
   readonly loaded: boolean;
+  /** Present for a file attached to the current user message. */
+  readonly current_message?: true;
 }
 
 export interface StagedInputs {
@@ -51,6 +53,7 @@ export interface StagedInputs {
 export interface StageOptions {
   /** Aborting it (cancellation, shutdown) rejects the staging. */
   readonly signal: AbortSignal;
+  readonly currentAttachmentIds?: readonly string[];
   readonly send?: typeof fetch;
   /** Per file; default 30 seconds. */
   readonly fileTimeoutMs?: number;
@@ -165,6 +168,7 @@ export async function stageInputFiles(
   if (options.signal.aborted) throw new Error("ABORTED");
 
   const taken = new Set<string>();
+  const current = new Set(options.currentAttachmentIds);
   const staged: SandboxInputFile[] = [];
   const entries = files.map((file, index): InputManifestEntry => {
     const data = contents[index];
@@ -176,7 +180,8 @@ export async function stageInputFiles(
       content_type: file.content_type ?? null,
       size: data ? data.length : (file.size ?? null),
       relation: file.relation,
-      loaded: !!data
+      loaded: !!data,
+      ...(current.has(file.file_id) ? { current_message: true as const } : {})
     });
   });
   staged.push(Object.freeze({ name: INPUT_MANIFEST, data: inputManifest(entries) }));

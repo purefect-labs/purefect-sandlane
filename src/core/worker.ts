@@ -915,6 +915,7 @@ class RunExecution {
         // Without files (file mode always on) only an empty manifest is written.
         inputs = await stageInputFiles(secrets.files ?? [], {
           signal: AbortSignal.any([this.outer, opening.signal]),
+          currentAttachmentIds: lease.run.input.attachments?.map(file => file.file_id) ?? [],
           ...(settings.download ? { send: settings.download } : {}),
           onSkip: (file, error) => this.log("INPUT_FILE_SKIPPED", { ...this.fields, file, error })
         });

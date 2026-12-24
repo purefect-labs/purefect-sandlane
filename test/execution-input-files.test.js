@@ -414,6 +414,38 @@ test("instructions name the inputs directory and treat file content as untrusted
   assert.ok(!none.instructions.includes("/workspace/inputs"));
 });
 
+test("a message with text identifies its newly attached image independently of previous files", async () => {
+  const jpg = file({ file_id: "9002", name: "screenshot.png", content_type: "image/png" });
+  const raw = lease([file({ name: jpg.name }), jpg]);
+  raw.run.input.prompt = "这个是什么？";
+  raw.run.input.ui_context = { active_page: "products" };
+  raw.run.input.attachments = [{ file_id: jpg.file_id, name: jpg.name, content_type: jpg.content_type }];
+  const parsed = parseLease(raw);
+  assert.deepEqual(parsed.run.input.attachments, [{ file_id: "9002" }]);
+
+  const inputs = await stageInputFiles(parsed.credentials.files, {
+    signal: new AbortController().signal,
+    currentAttachmentIds: parsed.run.input.attachments.map(file => file.file_id),
+    send: async () => new Response("12345")
+  });
+  const manifest = JSON.parse(Buffer.from(inputs.files.at(-1).data).toString("utf8"));
+  assert.equal(manifest[0].current_message, undefined);
+  assert.equal(manifest[1].current_message, true);
+  assert.notEqual(manifest[0].path, manifest[1].path);
+
+  const turn = await new FrozenInputContext("System.").turn({
+    runId: "1", conversationId: "2", tenantId: "3", userId: "4",
+    input: parsed.run.input, webAccess: { mode: "off", domains: [] },
+    confirmOperations: [], inputFiles: true
+  });
+  assert.equal(JSON.parse(turn.prompt).prompt, "这个是什么？");
+  assert.match(turn.instructions, /current_message=true/);
+  assert.match(turn.instructions, /优先理解为本次附件/);
+  assert.match(turn.instructions, /实际查看内容/);
+  assert.ok(!turn.instructions.includes(SIGNED));
+  assert.ok(!inputFilesInstructions(true).includes("current_message"));
+});
+
 test("memory admission: off by default, low below the threshold, unknown when unreadable", async () => {
   assert.equal(parseMemAvailable("MemTotal:  2000000 kB\nMemAvailable:    1024 kB\n"), 1024 * 1024);
   assert.equal(parseMemAvailable("MemTotal: 1 kB\n"), undefined);

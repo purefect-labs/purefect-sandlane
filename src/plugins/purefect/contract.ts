@@ -320,6 +320,13 @@ export function parseLease(value: unknown, adjusted: LeaseAdjusted = () => {}): 
     input.instructions === undefined || input.instructions === null
       ? undefined
       : text(input.instructions, 64_000);
+  const rawAttachments = input.attachments ?? [];
+  if (!Array.isArray(rawAttachments) || rawAttachments.length > 5) invalid();
+  const attachments = rawAttachments.map(item => {
+    const fileId = object(item).file_id;
+    if (typeof fileId !== "string" || !FILE_ID.test(fileId)) invalid();
+    return Object.freeze({ file_id: fileId });
+  });
   // Platform serialization omits empty lists, as with `history`.
   // A longer list is truncated and a missing name becomes empty: mentions only help the model
   // resolve "@name", so neither is worth failing the Run for.
@@ -391,6 +398,7 @@ export function parseLease(value: unknown, adjusted: LeaseAdjusted = () => {}): 
         history: Object.freeze(messages),
         ...(uiContext ? { ui_context: uiContext } : {}),
         ...(instructions ? { instructions } : {}),
+        ...(attachments.length ? { attachments: Object.freeze(attachments) } : {}),
         ...(mentions.length ? { mentions: Object.freeze(mentions) } : {}),
         ...(Array.isArray(input.delegate_ids) && input.delegate_ids.length <= 30
           ? { delegate_ids: Object.freeze(input.delegate_ids.map(item => id(item))) }
